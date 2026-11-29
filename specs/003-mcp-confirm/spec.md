@@ -95,6 +95,10 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   granted `:delete` on a record but not `:read` gets `404: not_found` before any form, while a
   direct HTTP `DELETE` still works. Fail-closed; a delete preflight route that checks `:delete` and
   returns only the version would keep that grant usable over MCP.
+- (1.3.0 review) On 2026-07-28 a person who declines a form for version N, while the record
+  moved to N+1, is asked again: the SDK drops an answer to a question that no longer matches and
+  re-asks. Nothing is sent; the person must decline twice. Ending the call on any decline of an
+  earlier round needs the answer's action before the SDK compares questions.
 - (1.3.0 review, disputed) A 1.3.0 `<cell>-mcp` talking to a cell API that is still on 1.2.x
   sends `expected_version`, which the old API ignores. Every cell pins one kit for both, so this
   lasts only while a deploy is rolling out.
