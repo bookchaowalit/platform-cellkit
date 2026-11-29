@@ -17,7 +17,8 @@ Routes for every resource (``<plural>`` from the spec)::
     GET    /v1/<plural>/{id}            one record
     POST   /v1/<plural>                 create (Idempotency-Key; legacy_id keeps the old id)
     PATCH  /v1/<plural>/{id}            change fields (expected_version; required with a money field, SPEC-009)
-    DELETE /v1/<plural>/{id}            delete (expected_version refuses a changed record, 1.3.0)
+    DELETE /v1/<plural>/{id}            delete (expected_version / expected_etag refuse a changed record, 1.3.0 / 1.4.0)
+    GET    /v1/<plural>/{id}/delete-preflight  version and etag, checked with :delete (1.4.0)
     POST   /v1/<plural>/erase           delete the caller's workspace records in batches (SPEC-008)
 
 Custom routes come from the spec's ``extend`` hook, which gets a ``Context``
@@ -396,6 +397,22 @@ def row_hash(row: dict[str, Any] | None) -> str | None:
         return None
     return hashlib.sha256(
         json.dumps(row, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def row_etag(row: dict[str, Any]) -> str:
+    """1.4.0: a hash of every stored value, the same for any session TimeZone (instants in UTC)."""
+    return hashlib.sha256(
+        json.dumps(
+            {
+                k: v.astimezone(UTC).isoformat()
+                if isinstance(v, datetime) and v.tzinfo is not None
+                else v
+                for k, v in row.items()
+            },
+            sort_keys=True,
+            default=str,
+        ).encode()
     ).hexdigest()
 
 
@@ -1077,6 +1094,21 @@ def create_app(
             with bound(caller) as conn:
                 return out(load(conn, r, record_id))
 
+        @app.get(
+            f"/v1/{r.plural}/{{record_id}}/delete-preflight",
+            name=f"delete_preflight_{r.name}",
+        )
+        def delete_preflight(record_id: int, caller: Caller) -> dict[str, Any]:
+            """1.4.0: what a delete confirmation binds to, for a caller who may delete (not only read).
+
+            ``etag`` changes with any stored value, so a record deleted and re-imported with the same id
+            and version but other content no longer matches the confirmed question.
+            """
+            allow(caller, f"{cell.name}.{r.name}:delete", r.name, str(record_id))
+            with bound(caller) as conn:
+                row = load(conn, r, record_id)
+            return {"id": row["id"], "version": row["version"], "etag": row_etag(row)}
+
         @app.post(f"/v1/{r.plural}", status_code=201, name=f"create_{r.name}")
         def create(
             body: create_body,  # type: ignore[valid-type]  # model built from cell.yaml at startup
@@ -1266,6 +1298,9 @@ def create_app(
             caller: Caller,
             background: BackgroundTasks,
             expected_version: int | None = Query(default=None, ge=1),
+            expected_etag: str | None = Query(
+                default=None, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
+            ),
         ) -> None:
             from cellkit import refs
 
@@ -1287,6 +1322,15 @@ def create_app(
                     expected_version is not None
                     and before["version"] != expected_version
                 ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "error": "version_conflict",
+                            "version": before["version"],
+                        },
+                    )
+                # 1.4.0: the same id and version with other content (a re-import) is another record.
+                if expected_etag is not None and row_etag(before) != expected_etag:
                     raise HTTPException(
                         status_code=409,
                         detail={
