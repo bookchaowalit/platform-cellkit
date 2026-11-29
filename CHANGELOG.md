@@ -2,6 +2,10 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 2.0.2 (2026-11-29)
+- app (Codex review of 2.0.0): the delete etag writes an instant as whole microseconds since the epoch instead of `astimezone(UTC)`, which raised `OverflowError` (a 500 from `delete-preflight`) for a stored time such as `9999-12-31 23:59-05`. Etags change once, so a form left open across the deploy is asked again (409 on 1.x rounds).
+- Red: tests/kit/test_cellkit_delete_version.py (edge-of-calendar instants).
+
 ## 2.0.1 (2026-11-29)
 - spec (Codex review of 1.2.5): a resource `table` named like a relation the kit creates in every cell schema (`outbox`, `outbox_subject`, `create_keys`, `ref_*`, ...) is refused when `cell.yaml` loads (`reserved by the kit`). Such a cell could never be migrated (tables and indexes share one namespace); no existing cell uses one, and generated SQL is unchanged.
 - Red: tests/kit/test_cellkit_sqlgen.py (reserved tables; the list matches every fixed name sqlgen creates).
