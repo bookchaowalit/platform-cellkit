@@ -53,6 +53,21 @@ TYPES = {
     "enum",
     "ref",
 }
+# Tables and indexes the kit creates in every cell schema (sqlgen); a resource table with one of these
+# names could never be migrated (Codex review of 1.2.5: tables and indexes share one namespace).
+KIT_RELATIONS = frozenset(
+    {
+        "create_keys",
+        "outbox",
+        "outbox_pending",
+        "outbox_unrelayed",
+        "outbox_subject",
+        "ref_targets",
+        "ref_sources",
+        "ref_offsets",
+        "ref_sources_live",
+    }
+)
 RESERVED = {
     "id",
     "workspace_id",
@@ -418,6 +433,8 @@ def parse(data: dict[str, Any], root: Path = Path(".")) -> Cell:
         plural = raw.get("plural", rname + "s")
         if not SNAKE.match(table) or not KEBAB.match(plural) or plural in plurals:
             raise SpecError(f"{rname}: invalid or duplicate table/plural")
+        if table in KIT_RELATIONS:
+            raise SpecError(f"{rname}: table {table!r} is reserved by the kit")
         plurals.add(plural)
         fields = tuple(
             _field(fname, fraw or {}, rname)

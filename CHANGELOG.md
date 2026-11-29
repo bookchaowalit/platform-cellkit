@@ -2,6 +2,10 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 2.0.1 (2026-11-29)
+- spec (Codex review of 1.2.5): a resource `table` named like a relation the kit creates in every cell schema (`outbox`, `outbox_subject`, `create_keys`, `ref_*`, ...) is refused when `cell.yaml` loads (`reserved by the kit`). Such a cell could never be migrated (tables and indexes share one namespace); no existing cell uses one, and generated SQL is unchanged.
+- Red: tests/kit/test_cellkit_sqlgen.py (reserved tables; the list matches every fixed name sqlgen creates).
+
 ## 2.0.0 (2026-11-29)
 - Major (README: a new route for an existing `cell.yaml`): every resource gets `GET .../delete-preflight`; no SQL changes. A 2.0.0 `<cell>-mcp` needs a 2.0.0 cell API.
 - app: `GET /v1/<plural>/{id}/delete-preflight` returns `{id, version, etag}` and is checked with `<cell>.<resource>:delete` (not `:read`). `etag` is the sha256 of every stored value of the row (instants in UTC, so the session `TimeZone` cannot change it) and of its `xmin`, the transaction that wrote that row version: a row deleted and restored with exactly the same values and timestamps gets another etag (Codex review).
