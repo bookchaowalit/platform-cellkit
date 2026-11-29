@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import types
 from dataclasses import replace
@@ -84,6 +85,24 @@ def make_server(cell=None):
     return server, seen
 
 
+def lookups(seen: list[httpx.Request]) -> list[str]:
+    """1.3.0: the GET of one record that a delete question reads its version from."""
+    return [
+        r.url.path
+        for r in seen
+        if r.method == "GET" and re.fullmatch(r"/v1/[a-z-]+/\d+", r.url.path)
+    ]
+
+
+def writes(seen: list[httpx.Request]) -> list[httpx.Request]:
+    """Every API call except those record lookups: what the delete actually did."""
+    return [
+        r
+        for r in seen
+        if not (r.method == "GET" and re.fullmatch(r"/v1/[a-z-]+/\d+", r.url.path))
+    ]
+
+
 def run(server, name: str, arguments: dict, context: Any = None):
     return asyncio.run(server.call_tool(name, arguments, context))
 
@@ -96,7 +115,7 @@ def test_an_accepted_confirmation_sends_the_delete():
     ctx = FakeContext(accept(True))
     result = run(server, "kit-sample.part.delete", {"id": 9}, ctx)
     assert json.loads(result.content[0].text) == {"deleted": True}
-    assert [(r.method, r.url.path) for r in seen] == [("DELETE", "/v1/parts/9")]
+    assert [(r.method, r.url.path) for r in writes(seen)] == [("DELETE", "/v1/parts/9")]
     assert len(ctx.asked) == 1
     message, schema = ctx.asked[0]
     assert message == "Delete kit-sample part 9? This cannot be undone." + WHERE
@@ -119,7 +138,7 @@ def test_anything_but_a_ticked_accept_sends_nothing(answer):
     server, seen = make_server()
     with pytest.raises(ToolError, match=r"^cancelled: not confirmed$"):
         run(server, "kit-sample.part.delete", {"id": 9}, FakeContext(answer))
-    assert seen == []
+    assert writes(seen) == []
 
 
 # --- AC3 / AC4 / AC5: modes ------------------------------------------------------------------------
@@ -136,13 +155,13 @@ def test_ask_lets_a_client_that_cannot_show_a_form_delete_as_before(capabilities
         {"id": 9},
         FakeContext(capabilities=capabilities),
     )
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 def test_ask_without_any_request_context_deletes_as_before():
     server, seen = make_server()
     run(server, "kit-sample.part.delete", {"id": 9})
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 def test_url_only_elicitation_is_not_a_form():
@@ -160,14 +179,14 @@ def test_require_and_unknown_values_refuse_a_client_that_cannot_ask(monkeypatch,
     server, seen = make_server()
     with pytest.raises(ToolError, match=r"^cancelled: confirmation unavailable$"):
         run(server, "kit-sample.part.delete", {"id": 9}, FakeContext(capabilities=None))
-    assert seen == []
+    assert writes(seen) == []
 
 
 def test_require_still_asks_a_client_that_can(monkeypatch):
     monkeypatch.setenv("EMPIRE_MCP_CONFIRM", "require")
     server, seen = make_server()
     run(server, "kit-sample.part.delete", {"id": 9}, FakeContext(accept(True)))
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 @pytest.mark.parametrize("value", ["", "  ", "ask", "Ask"])
@@ -182,7 +201,7 @@ def test_off_never_asks(monkeypatch):
     ctx = FakeContext(DeclinedElicitation())
     run(server, "kit-sample.part.delete", {"id": 9}, ctx)
     assert ctx.asked == []
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 # --- AC6 / AC7: what asks, and when ------------------------------------------------------------------
@@ -217,7 +236,7 @@ def test_invalid_arguments_are_refused_before_anything_is_asked():
     with pytest.raises(ToolError, match="invalid_arguments: id"):
         run(server, "kit-sample.part.delete", {"id": 0}, ctx)
     assert ctx.asked == []
-    assert seen == []
+    assert writes(seen) == []
 
 
 class PurgeArgs(Strict):
@@ -260,7 +279,7 @@ def test_an_extension_tool_asks_only_when_registered_with_confirm(monkeypatch):
     assert ctx.asked[0][0] == "Purge widgets before 2026-01-01?" + WHERE
     run(server, "kit-sample.echo", {"before": "x"}, ctx)
     assert len(ctx.asked) == 1
-    assert [r.url.path for r in seen] == ["/v1/widgets"]
+    assert [r.url.path for r in writes(seen)] == ["/v1/widgets"]
 
 
 def test_an_extension_tool_without_confirm_is_unchanged(monkeypatch):
@@ -268,7 +287,7 @@ def test_an_extension_tool_without_confirm_is_unchanged(monkeypatch):
     ctx = FakeContext(DeclinedElicitation())
     run(server, "kit-sample.purge", {"before": "2026-01-01"}, ctx)
     assert ctx.asked == []
-    assert [r.url.path for r in seen] == ["/v1/widgets/purge"]
+    assert [r.url.path for r in writes(seen)] == ["/v1/widgets/purge"]
 
 
 def test_a_confirmed_extension_tool_must_name_its_target(monkeypatch):
@@ -312,7 +331,7 @@ def test_end_to_end_the_clients_answer_decides(action, deletes, mode):
     assert version == ("2026-07-28" if mode == "auto" else "2025-11-25")
     assert shown == ["Delete kit-sample part 9? This cannot be undone." + WHERE]
     assert bool(result.is_error) is not deletes
-    assert [r.method for r in seen] == (["DELETE"] if deletes else [])
+    assert [r.method for r in writes(seen)] == (["DELETE"] if deletes else [])
     if not deletes:
         assert "cancelled: not confirmed" in result.content[0].text
 
@@ -336,7 +355,7 @@ def test_only_a_real_boolean_true_is_a_tick(value, mode):
 
     result = asyncio.run(main())
     assert result.is_error
-    assert seen == []
+    assert writes(seen) == []
 
 
 class RoundContext(FakeContext):
@@ -361,10 +380,10 @@ def test_an_answered_round_reaches_the_api_once():
     server, seen = make_server()
     answer, state = answered_round(server)
     run(server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state))
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
     with pytest.raises(ToolError, match=r"^cancelled: confirmation already used "):
         run(server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state))
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 def sealed_run(server, token, arguments, context):
@@ -393,7 +412,7 @@ def test_a_replayed_sealed_round_is_refused_until_the_token_expires(monkeypatch)
     assert server.used_round_ttl == 600.0 + kit_mcp.USED_ROUND_MARGIN
     clock[0] += server.used_round_ttl + 1
     sealed_run(server, "mcp1.token-A", {"id": 9}, RoundContext(answer, state))
-    assert [r.method for r in seen] == ["DELETE", "DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE", "DELETE"]
 
 
 def test_a_new_call_for_the_same_record_gets_a_new_round():
@@ -405,7 +424,7 @@ def test_a_new_call_for_the_same_record_gets_a_new_round():
         server
     )  # same plaintext, but the SDK seals a new token
     sealed_run(server, "mcp1.token-B", {"id": 9}, RoundContext(answer, state))
-    assert [r.method for r in seen] == ["DELETE", "DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE", "DELETE"]
 
 
 def test_end_to_end_the_round_is_keyed_by_the_sealed_token(monkeypatch):
@@ -432,7 +451,7 @@ def test_end_to_end_the_round_is_keyed_by_the_sealed_token(monkeypatch):
     assert len(sealed) == 2
     assert sealed[0] != sealed[1]  # a new token per round, never the plaintext
     assert all("outcomes" not in k for k in sealed)
-    assert [r.method for r in seen] == ["DELETE", "DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE", "DELETE"]
 
 
 def test_the_question_is_built_only_when_asking(monkeypatch):
@@ -459,7 +478,7 @@ def test_the_question_is_built_only_when_asking(monkeypatch):
     run(server, "kit-sample.purge", {"before": "x"}, FakeContext(accept(True)))
     monkeypatch.setenv("EMPIRE_MCP_CONFIRM", "ask")
     run(server, "kit-sample.purge", {"before": "x"}, FakeContext(capabilities=None))
-    assert [r.url.path for r in seen] == ["/v1/widgets/purge"] * 2
+    assert [r.url.path for r in writes(seen)] == ["/v1/widgets/purge"] * 2
 
 
 def test_another_record_is_its_own_round():
@@ -476,7 +495,7 @@ def test_another_record_is_its_own_round():
             {"id": record},
             RoundContext(answer, first.request_state),
         )
-    assert [r.url.path for r in seen] == ["/v1/parts/9", "/v1/parts/10"]
+    assert [r.url.path for r in writes(seen)] == ["/v1/parts/9", "/v1/parts/10"]
 
 
 def test_a_full_memory_refuses_instead_of_forgetting(monkeypatch):
@@ -498,7 +517,7 @@ def test_a_full_memory_refuses_the_call(monkeypatch):
     answer, state = answered_round(server)
     with pytest.raises(ToolError, match="too many recent confirmations"):
         run(server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state))
-    assert seen == []
+    assert writes(seen) == []
 
 
 # --- Codex review of ddc038a -----------------------------------------------------------------------
@@ -524,7 +543,7 @@ def test_a_later_round_without_capabilities_is_decided_by_its_answer():
             {"id": 9},
             NoFormRound(declined, first.request_state),
         )
-    assert seen == []
+    assert writes(seen) == []
     accepted = {key: mcp_types.ElicitResult(action="accept", content={"confirm": True})}
     run(
         server,
@@ -532,7 +551,7 @@ def test_a_later_round_without_capabilities_is_decided_by_its_answer():
         {"id": 9},
         NoFormRound(accepted, first.request_state),
     )
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 def test_a_replay_with_changed_echo_is_still_a_replay():
@@ -553,7 +572,7 @@ def test_a_replay_with_changed_echo_is_still_a_replay():
             {"id": 9},
             RoundContext(with_meta, reworded),
         )
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 def test_the_handler_gets_the_payload_the_question_was_built_from(monkeypatch):
@@ -630,6 +649,8 @@ def test_the_question_shows_what_the_handler_gets(monkeypatch):
 
 def test_an_error_after_the_yes_is_not_reported_as_cancelled():
     def reply(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":  # the question's lookup (1.3.0) works
+            return httpx.Response(200, json={"id": 9, "version": 2}, request=request)
         return httpx.Response(200, content=b"not json", request=request)
 
     client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
@@ -649,14 +670,14 @@ def test_off_on_a_2026_round_spends_nothing(monkeypatch):
     server, seen = make_server()
     for record in (9, 10):
         run(server, "kit-sample.part.delete", {"id": record}, RoundContext({}, None))
-    assert [r.url.path for r in seen] == ["/v1/parts/9", "/v1/parts/10"]
+    assert [r.url.path for r in writes(seen)] == ["/v1/parts/9", "/v1/parts/10"]
     assert server.used_rounds == {}
 
 
 def test_the_no_form_shortcut_spends_nothing():
     server, seen = make_server()
     first = run(server, "kit-sample.part.delete", {"id": 9}, NoFormRound())
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
     assert first is not None
     assert server.used_rounds == {}
 
@@ -673,7 +694,7 @@ def test_a_clock_set_back_keeps_the_spent_token(monkeypatch):
     wall[0] += 700 - 3600
     with pytest.raises(ToolError, match="confirmation already used"):
         sealed_run(server, "mcp1.token-A", {"id": 9}, RoundContext(answer, state))
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
 
 
 # --- Codex review of the cell bumps to 1.2.2 -----------------------------------------------------------
@@ -686,7 +707,7 @@ def test_empty_input_responses_without_state_is_a_first_round_for_a_formless_cli
     monkeypatch.setenv("EMPIRE_MCP_CONFIRM", "ask")
     server, seen = make_server()
     run(server, "kit-sample.part.delete", {"id": 9}, NoFormRound({}, None))
-    assert [r.method for r in seen] == ["DELETE"]
+    assert [r.method for r in writes(seen)] == ["DELETE"]
     assert server.used_rounds == {}
 
 
@@ -695,14 +716,14 @@ def test_empty_input_responses_without_state_under_require_is_refused(monkeypatc
     server, seen = make_server()
     with pytest.raises(ToolError, match="cancelled: confirmation unavailable"):
         run(server, "kit-sample.part.delete", {"id": 9}, NoFormRound({}, None))
-    assert seen == []
+    assert writes(seen) == []
 
 
 def test_empty_input_responses_without_state_asks_a_form_client():
     server, seen = make_server()
     first = run(server, "kit-sample.part.delete", {"id": 9}, RoundContext({}, None))
     assert first.result_type == "input_required"
-    assert seen == []
+    assert writes(seen) == []
 
 
 # --- 1.2.4: the confirmation is bound to the workspace the question named ---------------------------
@@ -757,7 +778,7 @@ def test_a_token_swapped_while_the_form_is_open_is_not_used():
             return await super().elicit(message, schema)
 
     run(server, "kit-sample.part.delete", {"id": 9}, Swapping(accept(True)))
-    assert [r.headers["Authorization"] for r in seen] == [
+    assert [r.headers["Authorization"] for r in writes(seen)] == [
         f"Bearer {jwt_for(WS_A, 'sigA')}"
     ]
 
@@ -774,7 +795,7 @@ def test_a_2026_answer_for_another_workspace_is_asked_again():
         {"id": 9},
         RoundContext(answer, first.request_state),
     )
-    assert seen == []
+    assert writes(seen) == []
     assert again.result_type == "input_required"
     (new_key,) = again.input_requests
     assert f"workspace {WS_B}" in again.input_requests[new_key].params.message
@@ -791,7 +812,7 @@ def test_a_2026_answer_for_the_same_workspace_sends_with_that_token():
         {"id": 9},
         RoundContext(answer, first.request_state),
     )
-    assert [r.headers["Authorization"] for r in seen] == [
+    assert [r.headers["Authorization"] for r in writes(seen)] == [
         f"Bearer {jwt_for(WS_A, 'sigA')}"
     ]
 
@@ -808,7 +829,7 @@ def test_a_2026_answer_under_another_token_in_the_same_workspace_is_asked_again(
         {"id": 9},
         RoundContext(answer, first.request_state),
     )
-    assert seen == []
+    assert writes(seen) == []
     assert again.result_type == "input_required"
 
 
@@ -818,3 +839,96 @@ def test_token_scope_falls_back_to_a_fingerprint(token):
     assert scope.startswith("token ")
     assert len(scope) == len("token ") + 12
     assert token == "" or token not in scope
+
+
+# --- 1.3.0: the question names the record version; the DELETE is bound to it -------------------------
+
+
+def versioned_server(version: list[Any], status: int = 200):
+    """A cell API whose record 9 is at version[0] (the test may bump it between rounds)."""
+    seen: list[httpx.Request] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204, request=request)
+        if status != 200:
+            return httpx.Response(status, request=request)
+        return httpx.Response(
+            200, json={"id": 9, "version": version[0]}, request=request
+        )
+
+    client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
+    return kit_mcp.build_server(load(FIXTURE_SPEC), client, lambda: TOKEN), seen
+
+
+def test_the_question_names_the_version_and_the_delete_expects_it():
+    server, seen = versioned_server([4])
+    ctx = FakeContext(accept(True))
+    run(server, "kit-sample.part.delete", {"id": 9}, ctx)
+    assert ctx.asked[0][0] == (
+        "Delete kit-sample part 9? This cannot be undone." + WHERE + "\nVersion: 4."
+    )
+    assert lookups(seen) == ["/v1/parts/9"]
+    (delete,) = writes(seen)
+    assert (delete.method, delete.url.path) == ("DELETE", "/v1/parts/9")
+    assert dict(delete.url.params) == {"expected_version": "4"}
+    assert seen[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_a_record_that_cannot_be_read_is_never_asked_about():
+    server, seen = versioned_server([4], status=404)
+    ctx = FakeContext(accept(True))
+    with pytest.raises(ToolError, match=r"^404: not_found$"):
+        run(server, "kit-sample.part.delete", {"id": 9}, ctx)
+    assert ctx.asked == []
+    assert writes(seen) == []
+
+
+def test_a_2026_answer_for_an_older_version_is_asked_again():
+    version = [4]
+    server, seen = versioned_server(version)
+    answer, state = answered_round(server)
+    version[0] = 5  # someone edits the record while the form is open
+    again = run(
+        server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state)
+    )
+    assert writes(seen) == []
+    assert again.result_type == "input_required"
+    (key,) = again.input_requests
+    assert again.input_requests[key].params.message.endswith("\nVersion: 5.")
+
+
+def test_a_2026_answer_for_the_same_version_deletes_that_version():
+    server, seen = versioned_server([4])
+    answer, state = answered_round(server)
+    run(server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state))
+    (delete,) = writes(seen)
+    assert dict(delete.url.params) == {"expected_version": "4"}
+
+
+def test_off_and_the_no_form_shortcut_do_not_look_the_record_up(monkeypatch):
+    server, seen = versioned_server([4])
+    run(server, "kit-sample.part.delete", {"id": 9}, NoFormRound())
+    monkeypatch.setenv("EMPIRE_MCP_CONFIRM", "off")
+    run(server, "kit-sample.part.delete", {"id": 10}, FakeContext(accept(True)))
+    assert lookups(seen) == []
+    assert [dict(r.url.params) for r in writes(seen)] == [{}, {}]
+
+
+def test_a_token_file_that_cannot_be_read_says_so(tmp_path, monkeypatch):
+    missing = tmp_path / "gone.jwt"
+    monkeypatch.setenv("EMPIRE_TOKEN_FILE", str(missing))
+    monkeypatch.delenv("EMPIRE_TOKEN", raising=False)
+    with pytest.raises(
+        kit_mcp.ConfigError, match=r"^cannot read token file .*gone\.jwt: "
+    ):
+        kit_mcp.bearer()
+    seen: list[httpx.Request] = []
+    client = httpx.Client(
+        base_url=API, transport=httpx.MockTransport(lambda r: seen.append(r))
+    )
+    server = kit_mcp.build_server(load(FIXTURE_SPEC), client, kit_mcp.bearer)
+    with pytest.raises(ToolError, match=r"^cannot read token file .*gone\.jwt: "):
+        run(server, "kit-sample.part.delete", {"id": 9}, FakeContext(accept(True)))
+    assert seen == []

@@ -17,7 +17,7 @@ Routes for every resource (``<plural>`` from the spec)::
     GET    /v1/<plural>/{id}            one record
     POST   /v1/<plural>                 create (Idempotency-Key; legacy_id keeps the old id)
     PATCH  /v1/<plural>/{id}            change fields (expected_version; required with a money field, SPEC-009)
-    DELETE /v1/<plural>/{id}            delete
+    DELETE /v1/<plural>/{id}            delete (expected_version refuses a changed record, 1.3.0)
     POST   /v1/<plural>/erase           delete the caller's workspace records in batches (SPEC-008)
 
 Custom routes come from the spec's ``extend`` hook, which gets a ``Context``
@@ -47,6 +47,7 @@ from fastapi import (
     FastAPI,
     Header,
     HTTPException,
+    Query,
     Response,
 )
 from fastapi import (
@@ -1260,7 +1261,12 @@ def create_app(
         @app.delete(
             f"/v1/{r.plural}/{{record_id}}", status_code=204, name=f"delete_{r.name}"
         )
-        def delete(record_id: int, caller: Caller, background: BackgroundTasks) -> None:
+        def delete(
+            record_id: int,
+            caller: Caller,
+            background: BackgroundTasks,
+            expected_version: int | None = Query(default=None, ge=1),
+        ) -> None:
             from cellkit import refs
 
             if r.referenced_by and not refs.AUTOTRUST:
@@ -1276,6 +1282,18 @@ def create_app(
 
             def op(work: Work) -> Plan:
                 before = load(work.conn, r, record_id, lock=True)
+                # 1.3.0: a delete confirmed for one version never removes a newer one.
+                if (
+                    expected_version is not None
+                    and before["version"] != expected_version
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "error": "version_conflict",
+                            "version": before["version"],
+                        },
+                    )
                 if refs.has_dependents(work.conn, cell, r, record_id):
                     raise HTTPException(
                         status_code=409, detail={"error": "has_dependents"}
