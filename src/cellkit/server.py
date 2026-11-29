@@ -99,14 +99,20 @@ def _identity_trust(env: str, hosted: bool, main_issuer: str) -> TrustedIssuer |
 def publish(argv: list[str] | None = None) -> int:
     from cellkit import heartbeat
 
-    spec = cell()
-    job = f"{spec.name}-publisher"  # the Railway service name (SPEC-004)
+    # The Railway service name (SPEC-004); RAILWAY_SERVICE_NAME names it when cell.yaml cannot load.
+    job = os.environ.get("RAILWAY_SERVICE_NAME", "")
     try:
+        spec = cell()
+        job = f"{spec.name}-publisher"
         code, failed = _publish(spec, argv)
-    except SystemExit:
+    except SystemExit as exc:
+        # A missing or bad DB setting (default_cluster) or a bad argument exits here; --help exits 0.
+        if exc.code not in (None, 0) and job:
+            heartbeat.post(job, False, ["config"])
         raise
     except Exception:
-        heartbeat.post(job, False, ["crash"])
+        if job:
+            heartbeat.post(job, False, ["crash"])
         raise
     heartbeat.post(job, code == 0, failed)
     return code

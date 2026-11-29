@@ -2,6 +2,10 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 1.3.2 (2026-11-29)
+- publisher (SPEC-004, Codex review of 1.3.1): a non-zero `SystemExit` (a missing or bad DB setting in `default_cluster`, a bad argument) now posts `failed: [config]` before exiting; `--help` (exit 0) posts nothing. A `cell.yaml` that cannot load posts `crash` under `RAILWAY_SERVICE_NAME`. A closed stderr while logging a lost heartbeat no longer escapes.
+- Red: tests/kit/test_cellkit_heartbeat.py (config exit, help, unloadable cell, closed stderr).
+
 ## 1.3.1 (2026-11-29)
 - publisher (SPEC-004): `<cell>-publish` reports each run to the uptime Worker as heartbeat `<cell>-publisher` when `MONITOR_URL` and `HEARTBEAT_TOKEN` are set: `{ok, failed}` with `config`, `publish` or `crash` (re-raised unchanged). https only, no redirects, own User-Agent, 15 s timeout; a lost heartbeat is logged and never changes the exit code. Without the variables nothing changes.
 - Red: tests/kit/test_cellkit_heartbeat.py.

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -27,7 +29,7 @@ class Recorder:
                 "url": request.full_url,
                 "auth": request.get_header("Authorization"),
                 "agent": request.get_header("User-agent"),
-                "body": json.loads(request.data),  # type: ignore[arg-type]
+                "body": json.loads(cast(bytes, request.data)),
                 "timeout": timeout,
             }
         )
@@ -36,8 +38,8 @@ class Recorder:
             def __enter__(self) -> Resp:
                 return self
 
-            def __exit__(self, *a: object) -> bool:
-                return False
+            def __exit__(self, *a: object) -> None:
+                return None
 
         return Resp()
 
@@ -90,10 +92,10 @@ def test_no_redirects() -> None:
     req = urllib.request.Request("https://monitor.test/heartbeat/j")
     assert (
         heartbeat._NoRedirect().redirect_request(
-            req, None, 302, "Found", {}, "https://evil.test/"
+            req, io.BytesIO(), 302, "Found", {}, "https://evil.test/"
         )
         is None
-    )  # type: ignore[arg-type]
+    )
 
 
 class FakeCell:
@@ -155,3 +157,50 @@ def test_publish_missing_config_returns_2(
     monkeypatch.delenv("EMPIRE_PLATFORM_URL", raising=False)
     assert server.publish([]) == 2
     assert sent == [("goals-publisher", False, ["config"])]
+
+
+def test_publish_db_config_exit_reports_config(
+    monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    def no_db(spec: Any, argv: Any) -> Any:
+        raise SystemExit("set GOALS_DATABASE_URL")
+
+    monkeypatch.setattr(server, "_publish", no_db)
+    with pytest.raises(SystemExit):
+        server.publish([])
+    assert sent == [("goals-publisher", False, ["config"])]
+
+
+def test_publish_help_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    def helped(spec: Any, argv: Any) -> Any:
+        raise SystemExit(0)
+
+    monkeypatch.setattr(server, "_publish", helped)
+    with pytest.raises(SystemExit):
+        server.publish(["--help"])
+    assert sent == []
+
+
+def test_publish_unloadable_cell_reports_crash_under_the_railway_name(
+    monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    def broken() -> Any:
+        raise ValueError("bad cell.yaml")
+
+    monkeypatch.setattr(server, "cell", broken)
+    monkeypatch.setenv("RAILWAY_SERVICE_NAME", "goals-publisher")
+    with pytest.raises(ValueError, match=r"bad cell\.yaml"):
+        server.publish([])
+    assert sent == [("goals-publisher", False, ["crash"])]
+
+
+def test_closed_stderr_never_changes_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Closed(io.StringIO):
+        def write(self, s: str) -> int:
+            raise OSError("closed")
+
+    monkeypatch.setattr(sys, "stderr", Closed())
+    monkeypatch.setattr(heartbeat, "_open", Recorder(fail=OSError("down")))
+    heartbeat.post("j", True, [], MONITOR)
