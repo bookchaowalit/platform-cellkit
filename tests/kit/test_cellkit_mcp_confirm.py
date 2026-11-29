@@ -1034,3 +1034,13 @@ def test_a_replayed_sealed_round_is_refused_before_the_preflight():
     with pytest.raises(ToolError, match=r"^cancelled: confirmation already used "):
         sealed_run(server, "mcp1.token-R", {"id": 9}, RoundContext(answer, state))
     assert len(seen) == before  # no preflight, no DELETE
+
+
+def test_a_cyclic_exception_chain_before_the_yes_is_a_no():
+    """Codex review: a __context__ cycle in an error raised while asking must not hang call_tool."""
+    first, second = RuntimeError("a"), RuntimeError("b")
+    first.__context__, second.__context__ = second, first
+    server, seen = make_server()
+    with pytest.raises(ToolError, match=r"^cancelled: not confirmed$"):
+        run(server, "kit-sample.part.delete", {"id": 9}, FakeContext(first))
+    assert writes(seen) == []

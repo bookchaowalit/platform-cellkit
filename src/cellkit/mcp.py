@@ -618,8 +618,18 @@ class StrictMCPServer(MCPServer):
             # SPEC-003: before the person said yes, the API saw nothing. A refusal from the resolver
             # (the SDK may wrap it) keeps its word; an invalid reply or a broken channel is a "no".
             cause: BaseException | None = exc
-            while cause is not None and not isinstance(cause, ToolFailed):
+            seen: set[int] = (
+                set()
+            )  # a cyclic __cause__/__context__ chain must not hang the call
+            while (
+                cause is not None
+                and not isinstance(cause, ToolFailed)
+                and id(cause) not in seen
+            ):
+                seen.add(id(cause))
                 cause = cause.__cause__ or cause.__context__
+            if not isinstance(cause, ToolFailed):
+                cause = None
             raise (cause or ToolFailed("cancelled: not confirmed")) from None
         finally:
             call_state.reset(state_token)
