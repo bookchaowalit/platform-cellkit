@@ -82,8 +82,22 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   into the token's lifetime, the SDK accepts it again and a client replay is not caught. This needs
   the host clock to go back more than about 11 minutes; the SDK's own `exp` check fails the same way.
 - (fixed in 1.3.0) The question named the record by id, not by version. It now names the version
-  and the `DELETE` expects it. A record deleted and re-imported with the same `legacy_id` moves above
-  its tombstone (`above_tombstone`), so it has a newer version and the confirmed delete is refused.
+  and the `DELETE` expects it, so a record edited while the form is open is refused (409).
+- (1.3.0 review) A record of a resource without `graph`, deleted and re-imported with the same
+  `legacy_id` while the form is open, starts again at version 1: `above_tombstone()` only moves
+  graph resources (their outbox holds the tombstone). If the question named version 1, the yes
+  deletes the re-imported row. Needs a delete-safe version for every resource (for example from the
+  outbox for all resources), not only graph ones.
+- (1.3.0 review) A `GET` that answers 200 without an integer `version` still asks, and the yes
+  sends the `DELETE` without `expected_version`. Every kit API returns `version`; next release:
+  refuse before asking instead.
+- (1.3.0 review) Under `ask` with a form client, the question's `GET` needs `:read`. A caller
+  granted `:delete` on a record but not `:read` gets `404: not_found` before any form, while a
+  direct HTTP `DELETE` still works. Fail-closed; a delete preflight route that checks `:delete` and
+  returns only the version would keep that grant usable over MCP.
+- (1.3.0 review, disputed) A 1.3.0 `<cell>-mcp` talking to a cell API that is still on 1.2.x
+  sends `expected_version`, which the old API ignores. Every cell pins one kit for both, so this
+  lasts only while a deploy is rolling out.
 - (1.2.4 review) An extension tool with `confirm=True` that sends its own `Authorization` through
   `ext.call()`, or an `httpx.Client` built with `auth`, can send another token than the one the
   question named; its `confirm_message` also runs on the event loop. No extension uses
