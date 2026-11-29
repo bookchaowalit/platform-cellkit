@@ -200,3 +200,18 @@ def test_a_restore_with_identical_values_does_not_match_the_old_etag(client, own
     )
     assert refused.status_code == 409
     assert client.get("/v1/parts/4343", headers=owner).status_code == 200
+
+
+def test_the_etag_of_an_instant_at_the_edge_of_the_calendar():
+    """Codex review of 2.0.0: 9999-12-31 23:59-05 is year 10000 in UTC; the etag must not overflow."""
+    from datetime import datetime, timedelta, timezone
+
+    from cellkit.app import row_etag
+
+    late = datetime(9999, 12, 31, 23, 59, tzinfo=timezone(timedelta(hours=-5)))
+    early = datetime(1, 1, 1, 0, 30, tzinfo=timezone(timedelta(hours=7)))
+    assert len(row_etag({"id": 1, "at": late}, "7")) == 64
+    assert len(row_etag({"id": 1, "at": early}, "7")) == 64
+    assert row_etag({"id": 1, "at": late}, "7") != row_etag(
+        {"id": 1, "at": late - timedelta(microseconds=1)}, "7"
+    )

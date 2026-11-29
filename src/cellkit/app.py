@@ -37,7 +37,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Annotated, Any, Literal
 
@@ -400,12 +400,18 @@ def row_hash(row: dict[str, Any] | None) -> str | None:
     ).hexdigest()
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+MICROSECOND = timedelta(microseconds=1)
+
+
 def row_etag(row: dict[str, Any], xmin: str) -> str:
     """2.0.0: a hash of every stored value (instants in UTC, so the session TimeZone cannot change
     it) and of the row's ``xmin``, the transaction that wrote this row version. A row deleted and
     restored with exactly the same values and timestamps is another row and gets another etag."""
+    # An instant becomes whole microseconds since the epoch: an aware difference never overflows,
+    # where astimezone(UTC) of 9999-12-31 23:59-05 would (year 10000, Codex review of 2.0.0).
     values = {
-        k: v.astimezone(UTC).isoformat()
+        k: f"instant:{(v - EPOCH) // MICROSECOND}"
         if isinstance(v, datetime) and v.tzinfo is not None
         else v
         for k, v in row.items()
