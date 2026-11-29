@@ -139,6 +139,11 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   still checks `expected_version`, so only a re-import at the same id and version, inside the
   same seconds-long switchover, between the question and the yes, gets through. Every cell runs
   one Railway replica, and the old one stops serving once the new one is healthy.
+- (2.0.0 review, disputed) A cell API rolled back below 1.3.0 while a form is open ignores both
+  `expected_version` and `expected_etag`, so a record edited in that window is deleted. A rollback
+  also removes the preflight, so no new question can be asked; only a form already open across a
+  deliberate rollback is exposed. A confirmed-delete route an old API would refuse needs another
+  major version; revisit if rollbacks become routine.
 - (2.0.0 review) `xmin` is the writing transaction id. A dump and restore of the database (for example a
   Neon import) changes it: an open form is then refused (409) and asked again, never wrongly
   accepted.

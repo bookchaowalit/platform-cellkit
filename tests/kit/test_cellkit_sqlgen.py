@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import uuid
+from pathlib import Path
 
 import cellkit_support as support
 import psycopg
@@ -10,7 +12,7 @@ import pytest
 from cellkit_support import in_workspace
 
 from cellkit import sqlgen
-from cellkit.spec import parse
+from cellkit.spec import KIT_RELATIONS, SpecError, parse
 
 
 def norm(sql: str) -> str:
@@ -278,3 +280,18 @@ def test_row_level_security_hides_and_refuses_other_workspaces(mini_cell, mini_c
 mini_root = support.mini_root
 mini_cell = support.mini_cell
 mini_cluster = support.mini_cluster
+
+
+@pytest.mark.parametrize("table", sorted(KIT_RELATIONS))
+def test_a_table_named_like_a_kit_relation_is_refused(table):
+    """Codex review of 1.2.5: tables and indexes share the schema namespace, so a resource table
+    named like a kit table or index (outbox_subject, ...) could never be migrated."""
+    with pytest.raises(SpecError, match="reserved by the kit"):
+        parse({"cell": "kit", "resources": {"thing": {"table": table, "fields": {}}}})
+
+
+def test_kit_relations_are_every_fixed_name_sqlgen_creates():
+    source = Path(sqlgen.__file__).read_text()
+    tables = set(re.findall(r"CREATE TABLE \{s\}\.(\w+)", source))
+    indexes = set(re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+) ON", source))
+    assert tables | indexes == set(KIT_RELATIONS)
