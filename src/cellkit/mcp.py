@@ -195,6 +195,17 @@ class CallState:
     # 1.3.0: the record version the question named; the confirmed DELETE sends it as
     # expected_version, so a record changed while the form was open is refused (409).
     version: int | None = None
+    # 2.0.0: the record's etag (a hash of every stored value) from the delete preflight; the
+    # confirmed DELETE sends it as expected_etag, so a re-import at the same version is refused.
+    etag: str | None = None
+
+
+@dataclass(frozen=True)
+class Binding:
+    """What a delete confirmation is bound to (2.0.0): the record's version and etag."""
+
+    version: int
+    etag: str
 
 
 call_state: contextvars.ContextVar[CallState | None] = contextvars.ContextVar(
@@ -256,7 +267,8 @@ def confirmation_resolver(
     payload: Callable[[], dict[str, Any]],
     question: Callable[[dict[str, Any]], str],
     token: Callable[[], str] | None = None,
-    bind: Callable[[dict[str, Any]], int | None] | None = None,
+    bind: Callable[[dict[str, Any]], Binding] | None = None,
+    used: Callable[[str], bool] | None = None,
 ) -> Callable[..., Any]:
     """The SDK resolver that asks (``Elicit``) or decides without asking.
 
@@ -278,6 +290,18 @@ def confirmation_resolver(
             if mode == "require":
                 raise ToolFailed("cancelled: confirmation unavailable")
             return Confirm(confirm=True)  # ask: the 1.1.x behaviour
+        # 2.0.0 (Codex review): a replayed sealed round is refused before the record is looked up,
+        # so a replay after a delete says "already used", not 404 or a new form. spend_round still
+        # decides atomically before the handler runs.
+        if (
+            state.continuation
+            and state.sealed
+            and used is not None
+            and used(state.sealed)
+        ):
+            raise ToolFailed(
+                "cancelled: confirmation already used (a replayed round; call the tool again to be asked again)"
+            )
         # Only now build the question: a message that cannot be built never blocks off/no-form calls.
         text = question(state.payload)
         if token is not None:
@@ -292,10 +316,12 @@ def confirmation_resolver(
             text = f"{text}\nWhere: {token_scope(state.token)}."
         if bind is not None:
             # 1.3.0: read the record with that token and name its version. On 2026-07-28 a record
-            # changed before the answer changes the question, so the SDK asks again.
-            state.version = await anyio.to_thread.run_sync(bind, state.payload)
-            if state.version is not None:
-                text = f"{text}\nVersion: {state.version}."
+            # changed before the answer changes the question, so the SDK asks again. 2.0.0: the
+            # full etag is named too (a prefix could be matched by a crafted re-import, Codex review),
+            # so other content at the same version also changes the question.
+            bound = await anyio.to_thread.run_sync(bind, state.payload)
+            state.version, state.etag = bound.version, bound.etag
+            text = f"{text}\nVersion: {bound.version}, content {bound.etag}."
         state.question = text
         state.asked = True
         return Elicit(state.question, Confirm)
@@ -524,6 +550,12 @@ class StrictMCPServer(MCPServer):
             float(getattr(security, "ttl", DEFAULT_STATE_TTL)) + USED_ROUND_MARGIN
         )
 
+    def round_used(self, key: str) -> bool:
+        """True while ``key`` was spent within used_round_ttl (read-only; spend_round still decides)."""
+        with self.used_rounds_lock:
+            spent = self.used_rounds.get(key)
+            return spent is not None and spent > time.time() - self.used_round_ttl
+
     def spend_round(self, key: str) -> Literal["ok", "used", "full"]:
         """Spend a confirmation key: "used" while it was spent within used_round_ttl (a replay),
         "full" when USED_ROUNDS_KEPT unexpired keys are held (refuse rather than forget one)."""
@@ -595,11 +627,11 @@ class StrictMCPServer(MCPServer):
 
 
 def _expected_version() -> dict[str, Any]:
-    """The confirmed question's record version as DELETE query parameters (none without one)."""
+    """The confirmed question's record version and etag as DELETE query parameters (none without one)."""
     state = call_state.get()
-    if state is None or state.version is None:
+    if state is None or state.version is None or state.etag is None:
         return {}
-    return {"params": {"expected_version": state.version}}
+    return {"params": {"expected_version": state.version, "expected_etag": state.etag}}
 
 
 def _with_signature(
@@ -690,7 +722,7 @@ def build_server(
         *,
         drop_none: bool,
         confirm: Callable[[dict[str, Any]], str] | None = None,
-        bind: Callable[[dict[str, Any]], int | None] | None = None,
+        bind: Callable[[dict[str, Any]], Binding] | None = None,
     ) -> None:
         def payload() -> dict[str, Any]:
             checked = model.model_validate(sent.get())
@@ -700,6 +732,9 @@ def build_server(
                 if drop_none
                 else checked.model_dump(mode="json", exclude_unset=True)
             )
+
+        def round_key(round_id: str) -> str:
+            return hashlib.sha256(f"{name}\0{round_id}".encode()).hexdigest()
 
         def function(**kwargs: Any) -> Any:
             if confirm is not None:
@@ -716,8 +751,7 @@ def build_server(
                 if state.continuation and state.asked:
                     # The sealed token is unique per round; without a transport (a direct
                     # call_tool) fall back to the plaintext state the SDK handed the resolver.
-                    round_id = state.sealed or f"plain:{state.question}"
-                    key = hashlib.sha256(f"{name}\0{round_id}".encode()).hexdigest()
+                    key = round_key(state.sealed or f"plain:{state.question}")
                     spent = server.spend_round(key)
                     if spent == "used":
                         raise ToolFailed(
@@ -747,7 +781,15 @@ def build_server(
                 if confirm is None
                 else Annotated[
                     ElicitationResult[Confirm],
-                    Resolve(confirmation_resolver(payload, confirm, token, bind)),
+                    Resolve(
+                        confirmation_resolver(
+                            payload,
+                            confirm,
+                            token,
+                            bind,
+                            lambda sealed: server.round_used(round_key(sealed)),
+                        )
+                    ),
                 ],
             )
         )
@@ -768,19 +810,28 @@ def build_server(
             def question(a: dict[str, Any], what: str = what) -> str:
                 return f"Delete {cell.name} {what} {a['id']}? This cannot be undone."
 
-            def bind(a: dict[str, Any], base: str = f"/v1/{r.plural}") -> int | None:
+            def bind(a: dict[str, Any], base: str = f"/v1/{r.plural}") -> Binding:
+                # 2.0.0: the preflight is checked with :delete, so a delete-only grant can be asked.
                 try:
-                    found = call("GET", f"{base}/{a['id']}")
+                    found = call("GET", f"{base}/{a['id']}/delete-preflight")
                 except ValueError:  # not JSON: say so, never "not confirmed"
                     raise ToolFailed(
                         "upstream_error: the record could not be read"
                     ) from None
                 version = found.get("version") if isinstance(found, dict) else None
-                return (
-                    version
-                    if isinstance(version, int) and not isinstance(version, bool)
-                    else None
-                )
+                etag = found.get("etag") if isinstance(found, dict) else None
+                # 2.0.0: never ask a question the DELETE could not hold to (refuse before asking).
+                if (
+                    not isinstance(version, int)
+                    or isinstance(version, bool)
+                    or version < 1
+                    or not isinstance(etag, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", etag)
+                ):
+                    raise ToolFailed(
+                        "upstream_error: the record has no version to confirm"
+                    )
+                return Binding(version, etag)
 
         register(
             tool_name(cell, r, operation),

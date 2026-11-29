@@ -71,6 +71,11 @@ def accept(confirm: bool):
     return AcceptedElicitation(data=kit_mcp.Confirm(confirm=confirm))
 
 
+ETAG = "ab" * 32  # a record etag as the delete preflight returns it (2.0.0)
+PREFLIGHT = r"/v1/[a-z-]+/\d+/delete-preflight"
+BOUND = f"\nVersion: 1, content {ETAG}."  # what make_server's preflight adds to a delete question
+
+
 def make_server(cell=None):
     seen: list[httpx.Request] = []
 
@@ -78,6 +83,10 @@ def make_server(cell=None):
         seen.append(request)
         if request.method == "DELETE":
             return httpx.Response(204, request=request)
+        if re.fullmatch(PREFLIGHT, request.url.path):
+            return httpx.Response(
+                200, json={"id": 1, "version": 1, "etag": ETAG}, request=request
+            )
         return httpx.Response(200, json={"items": [], "id": 1}, request=request)
 
     client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
@@ -86,11 +95,11 @@ def make_server(cell=None):
 
 
 def lookups(seen: list[httpx.Request]) -> list[str]:
-    """1.3.0: the GET of one record that a delete question reads its version from."""
+    """2.0.0: the delete preflight a delete question reads the version and etag from."""
     return [
         r.url.path
         for r in seen
-        if r.method == "GET" and re.fullmatch(r"/v1/[a-z-]+/\d+", r.url.path)
+        if r.method == "GET" and re.fullmatch(PREFLIGHT, r.url.path)
     ]
 
 
@@ -99,7 +108,7 @@ def writes(seen: list[httpx.Request]) -> list[httpx.Request]:
     return [
         r
         for r in seen
-        if not (r.method == "GET" and re.fullmatch(r"/v1/[a-z-]+/\d+", r.url.path))
+        if not (r.method == "GET" and re.fullmatch(PREFLIGHT, r.url.path))
     ]
 
 
@@ -118,7 +127,7 @@ def test_an_accepted_confirmation_sends_the_delete():
     assert [(r.method, r.url.path) for r in writes(seen)] == [("DELETE", "/v1/parts/9")]
     assert len(ctx.asked) == 1
     message, schema = ctx.asked[0]
-    assert message == "Delete kit-sample part 9? This cannot be undone." + WHERE
+    assert message == "Delete kit-sample part 9? This cannot be undone." + WHERE + BOUND
     assert TOKEN not in message
     assert set(schema["properties"]) == {"confirm"}
 
@@ -329,7 +338,7 @@ def test_end_to_end_the_clients_answer_decides(action, deletes, mode):
 
     result, version = asyncio.run(main())
     assert version == ("2026-07-28" if mode == "auto" else "2025-11-25")
-    assert shown == ["Delete kit-sample part 9? This cannot be undone." + WHERE]
+    assert shown == ["Delete kit-sample part 9? This cannot be undone." + WHERE + BOUND]
     assert bool(result.is_error) is not deletes
     assert [r.method for r in writes(seen)] == (["DELETE"] if deletes else [])
     if not deletes:
@@ -650,7 +659,9 @@ def test_the_question_shows_what_the_handler_gets(monkeypatch):
 def test_an_error_after_the_yes_is_not_reported_as_cancelled():
     def reply(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":  # the question's lookup (1.3.0) works
-            return httpx.Response(200, json={"id": 9, "version": 2}, request=request)
+            return httpx.Response(
+                200, json={"id": 9, "version": 2, "etag": ETAG}, request=request
+            )
         return httpx.Response(200, content=b"not json", request=request)
 
     client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
@@ -749,6 +760,10 @@ def swapping_server():
 
     def reply(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        if re.fullmatch(PREFLIGHT, request.url.path):
+            return httpx.Response(
+                200, json={"id": 9, "version": 1, "etag": ETAG}, request=request
+            )
         return httpx.Response(204, request=request)
 
     client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
@@ -761,7 +776,7 @@ def test_the_question_names_the_tokens_workspace_never_the_token():
     ctx = FakeContext(accept(True))
     run(server, "kit-sample.part.delete", {"id": 9}, ctx)
     message = ctx.asked[0][0]
-    assert message.endswith(f"\nWhere: {kit_mcp.token_scope(current[0])}.")
+    assert message.endswith(f"\nWhere: {kit_mcp.token_scope(current[0])}." + BOUND)
     assert f"workspace {WS_A}, token " in message
     assert current[0] not in message
     assert "sigA" not in message
@@ -844,8 +859,11 @@ def test_token_scope_falls_back_to_a_fingerprint(token):
 # --- 1.3.0: the question names the record version; the DELETE is bound to it -------------------------
 
 
-def versioned_server(version: list[Any], status: int = 200):
-    """A cell API whose record 9 is at version[0] (the test may bump it between rounds)."""
+def versioned_server(
+    version: list[Any], status: int = 200, etag: list[Any] | None = None
+):
+    """A cell API whose record 9 is at version[0] with etag[0] (a test may change them between rounds)."""
+    etag = etag if etag is not None else [ETAG]
     seen: list[httpx.Request] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
@@ -855,7 +873,9 @@ def versioned_server(version: list[Any], status: int = 200):
         if status != 200:
             return httpx.Response(status, request=request)
         return httpx.Response(
-            200, json={"id": 9, "version": version[0]}, request=request
+            200,
+            json={"id": 9, "version": version[0], "etag": etag[0]},
+            request=request,
         )
 
     client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
@@ -867,12 +887,14 @@ def test_the_question_names_the_version_and_the_delete_expects_it():
     ctx = FakeContext(accept(True))
     run(server, "kit-sample.part.delete", {"id": 9}, ctx)
     assert ctx.asked[0][0] == (
-        "Delete kit-sample part 9? This cannot be undone." + WHERE + "\nVersion: 4."
+        "Delete kit-sample part 9? This cannot be undone."
+        + WHERE
+        + f"\nVersion: 4, content {ETAG}."
     )
-    assert lookups(seen) == ["/v1/parts/9"]
+    assert lookups(seen) == ["/v1/parts/9/delete-preflight"]
     (delete,) = writes(seen)
     assert (delete.method, delete.url.path) == ("DELETE", "/v1/parts/9")
-    assert dict(delete.url.params) == {"expected_version": "4"}
+    assert dict(delete.url.params) == {"expected_version": "4", "expected_etag": ETAG}
     assert seen[0].headers["Authorization"] == f"Bearer {TOKEN}"
 
 
@@ -896,7 +918,9 @@ def test_a_2026_answer_for_an_older_version_is_asked_again():
     assert writes(seen) == []
     assert again.result_type == "input_required"
     (key,) = again.input_requests
-    assert again.input_requests[key].params.message.endswith("\nVersion: 5.")
+    assert again.input_requests[key].params.message.endswith(
+        f"\nVersion: 5, content {ETAG}."
+    )
 
 
 def test_a_2026_answer_for_the_same_version_deletes_that_version():
@@ -904,7 +928,7 @@ def test_a_2026_answer_for_the_same_version_deletes_that_version():
     answer, state = answered_round(server)
     run(server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state))
     (delete,) = writes(seen)
-    assert dict(delete.url.params) == {"expected_version": "4"}
+    assert dict(delete.url.params) == {"expected_version": "4", "expected_etag": ETAG}
 
 
 def test_off_and_the_no_form_shortcut_do_not_look_the_record_up(monkeypatch):
@@ -932,3 +956,81 @@ def test_a_token_file_that_cannot_be_read_says_so(tmp_path, monkeypatch):
     with pytest.raises(ToolError, match=r"^cannot read token file .*gone\.jwt: "):
         run(server, "kit-sample.part.delete", {"id": 9}, FakeContext(accept(True)))
     assert seen == []
+
+
+# --- 2.0.0: preflight checked with :delete, etag bound, versionless answers refused ---------------
+
+
+def test_a_reimport_at_the_same_version_is_asked_again():
+    """A record deleted and re-imported (same id, version 1, other content) changes the question."""
+    etag = [ETAG]
+    server, seen = versioned_server([1], etag=etag)
+    answer, state = answered_round(server)
+    etag[0] = "cd" * 32
+    again = run(
+        server, "kit-sample.part.delete", {"id": 9}, RoundContext(answer, state)
+    )
+    assert writes(seen) == []
+    assert again.result_type == "input_required"
+    (key,) = again.input_requests
+    assert again.input_requests[key].params.message.endswith(
+        f"\nVersion: 1, content {'cd' * 32}."
+    )
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"id": 9},
+        {"id": 9, "version": None, "etag": "ab" * 32},
+        {"id": 9, "version": True, "etag": "ab" * 32},
+        {"id": 9, "version": "4", "etag": "ab" * 32},
+        {"id": 9, "version": 0, "etag": "ab" * 32},
+        {"id": 9, "version": 4},
+        {"id": 9, "version": 4, "etag": "AB" * 32},
+        {"id": 9, "version": 4, "etag": "ab"},
+        [],
+    ],
+)
+def test_an_answer_without_a_version_is_refused_before_asking(found):
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=found, request=request)
+        return httpx.Response(204, request=request)
+
+    client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
+    server = kit_mcp.build_server(load(FIXTURE_SPEC), client, lambda: TOKEN)
+    ctx = FakeContext(accept(True))
+    with pytest.raises(
+        ToolError, match=r"^upstream_error: the record has no version to confirm$"
+    ):
+        run(server, "kit-sample.part.delete", {"id": 9}, ctx)
+    assert ctx.asked == []
+
+
+def test_a_replayed_sealed_round_is_refused_before_the_preflight():
+    """Codex review of 2.0.0: a replay after the delete says "already used", not 404 or a new form."""
+    gone = [False]
+    seen: list[httpx.Request] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "DELETE":
+            gone[0] = True
+            return httpx.Response(204, request=request)
+        if gone[0]:
+            return httpx.Response(
+                404, json={"detail": {"error": "not_found"}}, request=request
+            )
+        return httpx.Response(
+            200, json={"id": 9, "version": 1, "etag": ETAG}, request=request
+        )
+
+    client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
+    server = kit_mcp.build_server(load(FIXTURE_SPEC), client, lambda: TOKEN)
+    answer, state = answered_round(server)
+    sealed_run(server, "mcp1.token-R", {"id": 9}, RoundContext(answer, state))
+    before = len(seen)
+    with pytest.raises(ToolError, match=r"^cancelled: confirmation already used "):
+        sealed_run(server, "mcp1.token-R", {"id": 9}, RoundContext(answer, state))
+    assert len(seen) == before  # no preflight, no DELETE

@@ -2,6 +2,15 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 2.0.0 (2026-11-29)
+- Major (README: a new route for an existing `cell.yaml`): every resource gets `GET .../delete-preflight`; no SQL changes. A 2.0.0 `<cell>-mcp` needs a 2.0.0 cell API.
+- app: `GET /v1/<plural>/{id}/delete-preflight` returns `{id, version, etag}` and is checked with `<cell>.<resource>:delete` (not `:read`). `etag` is the sha256 of every stored value of the row (instants in UTC, so the session `TimeZone` cannot change it) and of its `xmin`, the transaction that wrote that row version: a row deleted and restored with exactly the same values and timestamps gets another etag (Codex review).
+- app: `DELETE /v1/<plural>/{id}?expected_etag=<64 hex>` refuses with `409 version_conflict` when the record's content no longer matches, even at the same version. A resource without `graph`, deleted and re-imported with the same `legacy_id`, starts again at version 1; its etag differs, so a delete confirmed for the old row is refused. Without the parameter a delete is unchanged.
+- mcp (SPEC-003): a delete question reads the preflight instead of the record, so a caller granted `:delete` but not `:read` is asked instead of getting `404: not_found`. The question ends `Version: <n>, content <etag>.` (the full etag: a prefix could be matched by a crafted re-import, Codex review) and the confirmed `DELETE` sends `expected_version` and `expected_etag`; on 2026-07-28 other content at the same version changes the question and the SDK asks again. A preflight answer without an integer `version` >= 1 and a 64-hex `etag` ends the call with `upstream_error: the record has no version to confirm` before anything is asked (1.3.0 asked and sent the `DELETE` without a version).
+- Cells: the lookup is now `GET <record>/delete-preflight`; tests that match the record `GET` must match that path. A 1.3.x API answers the preflight with 404.
+- mcp (Codex review): a replayed 2026-07-28 round is refused with `cancelled: confirmation already used` before the preflight, so a replay after the delete no longer answers `404` or shows a new form. The preflight reads the values and `xmin` in one statement (one snapshot).
+- Red: tests/kit/test_cellkit_delete_version.py (preflight, etag, delete-only grant, non-graph re-import, identical restore), tests/kit/test_cellkit_mcp_confirm.py (re-import asked again, versionless answers refused: fail on 1.3.2).
+
 ## 1.3.2 (2026-11-29)
 - publisher (SPEC-004, Codex review of 1.3.1): a non-zero `SystemExit` (a missing or bad DB setting in `default_cluster`, a bad argument) now posts `failed: [config]` before exiting; `--help` (exit 0) posts nothing. A `cell.yaml` that cannot load posts `crash` under `RAILWAY_SERVICE_NAME`. A closed stderr while logging a lost heartbeat no longer escapes.
 - Red: tests/kit/test_cellkit_heartbeat.py (config exit, help, unloadable cell, closed stderr).

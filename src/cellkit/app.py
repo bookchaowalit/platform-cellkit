@@ -17,7 +17,8 @@ Routes for every resource (``<plural>`` from the spec)::
     GET    /v1/<plural>/{id}            one record
     POST   /v1/<plural>                 create (Idempotency-Key; legacy_id keeps the old id)
     PATCH  /v1/<plural>/{id}            change fields (expected_version; required with a money field, SPEC-009)
-    DELETE /v1/<plural>/{id}            delete (expected_version refuses a changed record, 1.3.0)
+    DELETE /v1/<plural>/{id}            delete (expected_version / expected_etag refuse a changed record, 1.3.0 / 2.0.0)
+    GET    /v1/<plural>/{id}/delete-preflight  version and etag, checked with :delete (2.0.0)
     POST   /v1/<plural>/erase           delete the caller's workspace records in batches (SPEC-008)
 
 Custom routes come from the spec's ``extend`` hook, which gets a ``Context``
@@ -396,6 +397,25 @@ def row_hash(row: dict[str, Any] | None) -> str | None:
         return None
     return hashlib.sha256(
         json.dumps(row, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def row_etag(row: dict[str, Any], xmin: str) -> str:
+    """2.0.0: a hash of every stored value (instants in UTC, so the session TimeZone cannot change
+    it) and of the row's ``xmin``, the transaction that wrote this row version. A row deleted and
+    restored with exactly the same values and timestamps is another row and gets another etag."""
+    values = {
+        k: v.astimezone(UTC).isoformat()
+        if isinstance(v, datetime) and v.tzinfo is not None
+        else v
+        for k, v in row.items()
+    }
+    return hashlib.sha256(
+        json.dumps(
+            {"row": values, "xmin": xmin},
+            sort_keys=True,
+            default=str,
+        ).encode()
     ).hexdigest()
 
 
@@ -868,6 +888,15 @@ def create_app(
                 status_code=422, detail={"error": exc.error, "fields": exc.fields}
             ) from exc
 
+    def etag_of(conn: psycopg.Connection[Any], r: Resource, row: dict[str, Any]) -> str:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- schema/table are spec-validated identifiers; values are bound as %s parameters
+        found = conn.execute(
+            f"SELECT xmin::text AS xmin FROM {schema}.{r.table} WHERE id = %s",
+            (row["id"],),
+        ).fetchone()
+        assert found is not None  # the row was just loaded in this transaction
+        return row_etag(row, found["xmin"])
+
     def load(
         conn: psycopg.Connection[Any],
         r: Resource,
@@ -1077,6 +1106,35 @@ def create_app(
             with bound(caller) as conn:
                 return out(load(conn, r, record_id))
 
+        @app.get(
+            f"/v1/{r.plural}/{{record_id}}/delete-preflight",
+            name=f"delete_preflight_{r.name}",
+        )
+        def delete_preflight(record_id: int, caller: Caller) -> dict[str, Any]:
+            """2.0.0: what a delete confirmation binds to, for a caller who may delete (not only read).
+
+            ``etag`` changes with any stored value, so a record deleted and re-imported with the same id
+            and version but other content no longer matches the confirmed question.
+            """
+            allow(caller, f"{cell.name}.{r.name}:delete", r.name, str(record_id))
+            with bound(caller) as conn:
+                # One statement, one snapshot: the values and xmin name the same row version
+                # (Codex review: two SELECTs under READ COMMITTED could mix an update in).
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- schema/table are spec-validated identifiers; values are bound as %s parameters
+                found = conn.execute(
+                    f"SELECT {r.select}, xmin::text AS xmin FROM {schema}.{r.table} WHERE id = %s",
+                    (record_id,),
+                ).fetchone()
+            if found is None:
+                raise HTTPException(status_code=404, detail={"error": "not_found"})
+            row = dict(found)
+            xmin = row.pop("xmin")
+            return {
+                "id": row["id"],
+                "version": row["version"],
+                "etag": row_etag(row, xmin),
+            }
+
         @app.post(f"/v1/{r.plural}", status_code=201, name=f"create_{r.name}")
         def create(
             body: create_body,  # type: ignore[valid-type]  # model built from cell.yaml at startup
@@ -1266,6 +1324,9 @@ def create_app(
             caller: Caller,
             background: BackgroundTasks,
             expected_version: int | None = Query(default=None, ge=1),
+            expected_etag: str | None = Query(
+                default=None, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
+            ),
         ) -> None:
             from cellkit import refs
 
@@ -1286,6 +1347,18 @@ def create_app(
                 if (
                     expected_version is not None
                     and before["version"] != expected_version
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "error": "version_conflict",
+                            "version": before["version"],
+                        },
+                    )
+                # 2.0.0: the same id and version with other content (a re-import) is another record.
+                if (
+                    expected_etag is not None
+                    and etag_of(work.conn, r, before) != expected_etag
                 ):
                     raise HTTPException(
                         status_code=409,
