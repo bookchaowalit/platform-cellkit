@@ -2,6 +2,10 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 1.2.5 (2026-11-29)
+- sqlgen: the outbox gets `CREATE INDEX outbox_subject ON <schema>.outbox (subject)`. `above_tombstone()` (a `legacy_id` re-import, since 1.1.11) reads the highest version a subject already sent, which was a scan of the whole outbox. Existing cells add it with their own migration (`SET LOCAL lock_timeout` first, so a publisher batch holding the outbox cannot stall writers behind the build); a cell whose tests compare its migrations with a fresh `sqlgen` schema needs both.
+- Red: tests/kit/test_cellkit_sqlgen.py (outbox indexed by subject: fails on 1.2.4).
+
 ## 1.2.4 (2026-11-28)
 - mcp (SPEC-003, Codex review of the cell bumps, P1): a confirmation is bound to the workspace it named. When the person is asked, the kit reads the bearer token once, adds `Where: workspace <ws>, token <12-hex fingerprint>.` to the question (claim `ws`, read for display only; a token without `ws` shows the fingerprint alone; never the token; the token is read on a worker thread, off the event loop) and sends the DELETE with that same token. Before, the DELETE re-read the token, so an `EMPIRE_TOKEN_FILE` swapped to another workspace while the form was open could delete that workspace's record with the same id. On 2026-07-28 the answering request rebuilds the question with the token current then: any other token (another workspace, or another user in the same one: Codex review of the first draft) changes the question, so the SDK asks again and nothing is sent.
 - `off` and the no-form shortcut ask nothing and read the token as before.

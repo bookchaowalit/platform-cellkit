@@ -180,6 +180,7 @@ def migration(cell: Cell) -> str:
         ");",
         f"CREATE INDEX outbox_pending ON {s}.outbox (next_attempt_at) WHERE published_at IS NULL;",
         f"CREATE INDEX outbox_unrelayed ON {s}.outbox (seq) WHERE relayed_at IS NULL;",
+        f"CREATE INDEX outbox_subject ON {s}.outbox (subject);",
         "",
         "DO $$",
         "DECLARE",
