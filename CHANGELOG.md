@@ -2,6 +2,10 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 1.3.1 (2026-11-29)
+- publisher (SPEC-004): `<cell>-publish` reports each run to the uptime Worker as heartbeat `<cell>-publisher` when `MONITOR_URL` and `HEARTBEAT_TOKEN` are set: `{ok, failed}` with `config`, `publish` or `crash` (re-raised unchanged). https only, no redirects, own User-Agent, 15 s timeout; a lost heartbeat is logged and never changes the exit code. Without the variables nothing changes.
+- Red: tests/kit/test_cellkit_heartbeat.py.
+
 ## 1.3.0 (2026-11-29)
 - app: `DELETE /v1/<plural>/{id}?expected_version=<n>` refuses with `409 {"error": "version_conflict", "version": <current>}` when the record is no longer at that version, and keeps it (the same check PATCH has). Without the parameter a delete is unchanged.
 - mcp (SPEC-003): a generated delete tool reads the record with the token the question names, adds `Version: <n>.` to the question and sends the confirmed `DELETE` with `expected_version=<n>`. A record changed while the form was open is refused by the API; on 2026-07-28 the rebuilt question changes and the SDK asks again. A record that cannot be read ends the call with its status before anything is asked. `off` and the no-form shortcut look nothing up, as before.

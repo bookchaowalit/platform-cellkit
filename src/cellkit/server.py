@@ -97,11 +97,26 @@ def _identity_trust(env: str, hosted: bool, main_issuer: str) -> TrustedIssuer |
 
 
 def publish(argv: list[str] | None = None) -> int:
+    from cellkit import heartbeat
+
+    spec = cell()
+    job = f"{spec.name}-publisher"  # the Railway service name (SPEC-004)
+    try:
+        code, failed = _publish(spec, argv)
+    except SystemExit:
+        raise
+    except Exception:
+        heartbeat.post(job, False, ["crash"])
+        raise
+    heartbeat.post(job, code == 0, failed)
+    return code
+
+
+def _publish(spec: Cell, argv: list[str] | None) -> tuple[int, list[str]]:
     from cellkit.db import default_cluster
     from cellkit.platform import HttpPlatform
     from cellkit.publisher import publish_pending
 
-    spec = cell()
     parser = argparse.ArgumentParser(
         prog=f"{spec.name}-publish",
         description="sweep the outbox to the platform graph",
@@ -114,13 +129,13 @@ def publish(argv: list[str] | None = None) -> int:
         print(
             f"set {spec.env}_PUBLISHER_TOKEN and EMPIRE_PLATFORM_URL", file=sys.stderr
         )
-        return 2
+        return 2, ["config"]
     with default_cluster(spec).connect(spec.role("publisher")) as conn:
         counts = publish_pending(
             conn, spec.schema, HttpPlatform(url), token, limit=args.batch
         )
     print(json.dumps({"event": f"{spec.name}.publish", **counts}))
-    return 1 if counts["failed"] else 0
+    return (1, ["publish"]) if counts["failed"] else (0, [])
 
 
 def db(argv: list[str] | None = None) -> int:
