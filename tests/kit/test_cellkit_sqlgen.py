@@ -147,6 +147,14 @@ def test_migration_creates_parents_first_and_enables_row_security(mini_cell):
     assert "USING (workspace_id = kit_sample.current_workspace())" in sql
 
 
+def test_migration_indexes_the_outbox_by_subject(mini_cell):
+    # above_tombstone (a legacy_id re-import) reads the outbox by subject; without it that is a full scan.
+    assert (
+        "CREATE INDEX outbox_subject ON kit_sample.outbox (subject);"
+        in sqlgen.migration(mini_cell)
+    )
+
+
 def test_migration_grants_only_what_each_role_needs(mini_cell):
     sql = sqlgen.migration(mini_cell)
     api, publisher = mini_cell.role("api"), mini_cell.role("publisher")
