@@ -127,10 +127,12 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   `call_tool`, once to build the question). No extension uses `confirm=True` yet; cache the first
   result if one with a costly validator appears.
 
-- (1.4.0 review, accepted) The preflight gives a caller with `:delete` but not `:read` the row's
-  unkeyed sha256. Knowing every other value, such a caller could test guesses of one low-entropy
-  value offline. That caller can delete the row anyway; a keyed etag needs a secret shared by every
-  replica and kept across restarts, which cells do not have yet.
+- (1.4.0 review by Codex and the security plugin, accepted) The preflight gives a caller with
+  `:delete` but not `:read` the row's unkeyed sha256. A guess of one value only tests true when
+  every other stored value is known too, including `created_at` and `updated_at` to the
+  microsecond, which such a caller cannot read; a caller who wrote the row already knows its
+  content. A keyed etag needs a secret shared by every replica and kept across restarts, which
+  cells do not have yet; revisit if a row ever carries a guessable secret with known timestamps.
 
 ## Acceptance criteria
 
