@@ -56,7 +56,7 @@ def test_expected_version_must_be_positive(client, owner):
     assert client.get(f"/v1/widgets/{record['id']}", headers=owner).status_code == 200
 
 
-# --- 1.4.0: delete preflight (checked with :delete) and expected_etag ----------------------------
+# --- 2.0.0: delete preflight (checked with :delete) and expected_etag ----------------------------
 
 
 def preflight(client, headers, record_id: int, plural: str = "widgets"):
@@ -169,7 +169,34 @@ def test_the_etag_is_the_same_in_any_session_timezone():
 
     instant = datetime(2026, 11, 29, 3, 0, tzinfo=UTC)
     bangkok = instant.astimezone(timezone(timedelta(hours=7)))
-    assert row_etag({"id": 1, "at": instant}) == row_etag({"id": 1, "at": bangkok})
-    assert row_etag({"id": 1, "at": instant}) != row_etag(
-        {"id": 1, "at": instant + timedelta(seconds=1)}
+    assert row_etag({"id": 1, "at": instant}, "7") == row_etag(
+        {"id": 1, "at": bangkok}, "7"
     )
+    assert row_etag({"id": 1, "at": instant}, "7") != row_etag(
+        {"id": 1, "at": instant + timedelta(seconds=1)}, "7"
+    )
+    assert row_etag({"id": 1}, "7") != row_etag({"id": 1}, "8")  # another write
+
+
+def test_a_restore_with_identical_values_does_not_match_the_old_etag(client, owner):
+    """Codex review of 2.0.0: a restore from the same legacy data (same values and timestamps)."""
+    widget = make(client, owner, "dp-restore")
+    sent = {
+        "name": "same",
+        "widget_id": widget["id"],
+        "legacy_id": 4343,
+        "created_at": "2020-01-02T03:04:05+00:00",
+        "updated_at": "2020-01-02T03:04:05+00:00",
+    }
+    assert client.post("/v1/parts", headers=owner, json=sent).status_code == 201
+    bound = preflight(client, owner, 4343, "parts").json()
+    assert client.delete("/v1/parts/4343", headers=owner).status_code == 204
+    again = client.post("/v1/parts", headers=owner, json=sent)
+    assert again.status_code == 201, again.text
+    refused = client.delete(
+        "/v1/parts/4343",
+        headers=owner,
+        params={"expected_version": bound["version"], "expected_etag": bound["etag"]},
+    )
+    assert refused.status_code == 409
+    assert client.get("/v1/parts/4343", headers=owner).status_code == 200

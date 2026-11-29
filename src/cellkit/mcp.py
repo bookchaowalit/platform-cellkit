@@ -195,14 +195,14 @@ class CallState:
     # 1.3.0: the record version the question named; the confirmed DELETE sends it as
     # expected_version, so a record changed while the form was open is refused (409).
     version: int | None = None
-    # 1.4.0: the record's etag (a hash of every stored value) from the delete preflight; the
+    # 2.0.0: the record's etag (a hash of every stored value) from the delete preflight; the
     # confirmed DELETE sends it as expected_etag, so a re-import at the same version is refused.
     etag: str | None = None
 
 
 @dataclass(frozen=True)
 class Binding:
-    """What a delete confirmation is bound to (1.4.0): the record's version and etag."""
+    """What a delete confirmation is bound to (2.0.0): the record's version and etag."""
 
     version: int
     etag: str
@@ -303,7 +303,7 @@ def confirmation_resolver(
             text = f"{text}\nWhere: {token_scope(state.token)}."
         if bind is not None:
             # 1.3.0: read the record with that token and name its version. On 2026-07-28 a record
-            # changed before the answer changes the question, so the SDK asks again. 1.4.0: the
+            # changed before the answer changes the question, so the SDK asks again. 2.0.0: the
             # full etag is named too (a prefix could be matched by a crafted re-import, Codex review),
             # so other content at the same version also changes the question.
             bound = await anyio.to_thread.run_sync(bind, state.payload)
@@ -782,7 +782,7 @@ def build_server(
                 return f"Delete {cell.name} {what} {a['id']}? This cannot be undone."
 
             def bind(a: dict[str, Any], base: str = f"/v1/{r.plural}") -> Binding:
-                # 1.4.0: the preflight is checked with :delete, so a delete-only grant can be asked.
+                # 2.0.0: the preflight is checked with :delete, so a delete-only grant can be asked.
                 try:
                     found = call("GET", f"{base}/{a['id']}/delete-preflight")
                 except ValueError:  # not JSON: say so, never "not confirmed"
@@ -791,7 +791,7 @@ def build_server(
                     ) from None
                 version = found.get("version") if isinstance(found, dict) else None
                 etag = found.get("etag") if isinstance(found, dict) else None
-                # 1.4.0: never ask a question the DELETE could not hold to (refuse before asking).
+                # 2.0.0: never ask a question the DELETE could not hold to (refuse before asking).
                 if (
                     not isinstance(version, int)
                     or isinstance(version, bool)

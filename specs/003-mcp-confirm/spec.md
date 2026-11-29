@@ -83,16 +83,16 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   the host clock to go back more than about 11 minutes; the SDK's own `exp` check fails the same way.
 - (fixed in 1.3.0) The question named the record by id, not by version. It now names the version
   and the `DELETE` expects it, so a record edited while the form is open is refused (409).
-- (fixed in 1.4.0: the question and the `DELETE` also carry the row's etag) A record of a resource
+- (fixed in 2.0.0: the question and the `DELETE` also carry the row's etag) A record of a resource
   without `graph`, deleted and re-imported with the same `legacy_id` while the form is open, starts
   again at version 1: `above_tombstone()` only moves
   graph resources (their outbox holds the tombstone). If the question named version 1, the yes
   deletes the re-imported row. Needs a delete-safe version for every resource (for example from the
   outbox for all resources), not only graph ones.
-- (fixed in 1.4.0: refused before asking) A `GET` that answers 200 without an integer `version` still asks, and the yes
+- (fixed in 2.0.0: refused before asking) A `GET` that answers 200 without an integer `version` still asks, and the yes
   sends the `DELETE` without `expected_version`. Every kit API returns `version`; next release:
   refuse before asking instead.
-- (fixed in 1.4.0: `GET <record>/delete-preflight`, checked with `:delete`) Under `ask` with a form
+- (fixed in 2.0.0: `GET <record>/delete-preflight`, checked with `:delete`) Under `ask` with a form
   client, the question's `GET` needs `:read`. A caller
   granted `:delete` on a record but not `:read` gets `404: not_found` before any form, while a
   direct HTTP `DELETE` still works. Fail-closed; a delete preflight route that checks `:delete` and
@@ -127,12 +127,21 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   `call_tool`, once to build the question). No extension uses `confirm=True` yet; cache the first
   result if one with a costly validator appears.
 
-- (1.4.0 review by Codex and the security plugin, accepted) The preflight gives a caller with
+- (2.0.0 review by Codex and the security plugin, accepted) The preflight gives a caller with
   `:delete` but not `:read` the row's unkeyed sha256. A guess of one value only tests true when
   every other stored value is known too, including `created_at` and `updated_at` to the
-  microsecond, which such a caller cannot read; a caller who wrote the row already knows its
+  microsecond and the row's `xmin`, which such a caller cannot read; a caller who wrote the row already knows its
   content. A keyed etag needs a secret shared by every replica and kept across restarts, which
   cells do not have yet; revisit if a row ever carries a guessable secret with known timestamps.
+
+- (2.0.0 review, disputed) During a rolling deploy, a preflight answered by a 2.0.0 replica and the
+  confirmed `DELETE` answered by a 1.3.x replica that ignores `expected_etag`. That 1.3.x replica
+  still checks `expected_version`, so only a re-import at the same id and version, inside the
+  same seconds-long switchover, between the question and the yes, gets through. Every cell runs
+  one Railway replica, and the old one stops serving once the new one is healthy.
+- (2.0.0 review) `xmin` is the writing transaction id. A dump and restore of the database (for example a
+  Neon import) changes it: an open form is then refused (409) and asked again, never wrongly
+  accepted.
 
 ## Acceptance criteria
 
@@ -168,11 +177,11 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   and keeps the record; a record that cannot be read is never asked about; a 2026-07-28 answer for an
   older version is asked again and sends nothing; `off` and the no-form shortcut look nothing up.
 - AC19 (1.3.0): a token file that cannot be read fails with `cannot read token file <path>: ...`.
-- AC20 (1.4.0): the question's lookup is `GET <record>/delete-preflight`, allowed with `:delete`
+- AC20 (2.0.0): the question's lookup is `GET <record>/delete-preflight`, allowed with `:delete`
   alone; the question names the version and the full etag, and the yes sends
   `expected_version` and `expected_etag`. Other content at the same version (a non-graph
   re-import) is refused by the API (409) and, on 2026-07-28, asked again.
-- AC21 (1.4.0): a preflight answer without an integer `version` >= 1 and a 64-hex `etag` is
+- AC21 (2.0.0): a preflight answer without an integer `version` >= 1 and a 64-hex `etag` is
   refused before asking: `upstream_error: the record has no version to confirm`.
 - AC14 (1.2.1): `confirm=True` without `confirm_message` fails at registration; a message builder
   that raises does not block `off` or the no-form shortcut.

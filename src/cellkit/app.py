@@ -17,8 +17,8 @@ Routes for every resource (``<plural>`` from the spec)::
     GET    /v1/<plural>/{id}            one record
     POST   /v1/<plural>                 create (Idempotency-Key; legacy_id keeps the old id)
     PATCH  /v1/<plural>/{id}            change fields (expected_version; required with a money field, SPEC-009)
-    DELETE /v1/<plural>/{id}            delete (expected_version / expected_etag refuse a changed record, 1.3.0 / 1.4.0)
-    GET    /v1/<plural>/{id}/delete-preflight  version and etag, checked with :delete (1.4.0)
+    DELETE /v1/<plural>/{id}            delete (expected_version / expected_etag refuse a changed record, 1.3.0 / 2.0.0)
+    GET    /v1/<plural>/{id}/delete-preflight  version and etag, checked with :delete (2.0.0)
     POST   /v1/<plural>/erase           delete the caller's workspace records in batches (SPEC-008)
 
 Custom routes come from the spec's ``extend`` hook, which gets a ``Context``
@@ -400,16 +400,19 @@ def row_hash(row: dict[str, Any] | None) -> str | None:
     ).hexdigest()
 
 
-def row_etag(row: dict[str, Any]) -> str:
-    """1.4.0: a hash of every stored value, the same for any session TimeZone (instants in UTC)."""
+def row_etag(row: dict[str, Any], xmin: str) -> str:
+    """2.0.0: a hash of every stored value (instants in UTC, so the session TimeZone cannot change
+    it) and of the row's ``xmin``, the transaction that wrote this row version. A row deleted and
+    restored with exactly the same values and timestamps is another row and gets another etag."""
+    values = {
+        k: v.astimezone(UTC).isoformat()
+        if isinstance(v, datetime) and v.tzinfo is not None
+        else v
+        for k, v in row.items()
+    }
     return hashlib.sha256(
         json.dumps(
-            {
-                k: v.astimezone(UTC).isoformat()
-                if isinstance(v, datetime) and v.tzinfo is not None
-                else v
-                for k, v in row.items()
-            },
+            {"row": values, "xmin": xmin},
             sort_keys=True,
             default=str,
         ).encode()
@@ -885,6 +888,15 @@ def create_app(
                 status_code=422, detail={"error": exc.error, "fields": exc.fields}
             ) from exc
 
+    def etag_of(conn: psycopg.Connection[Any], r: Resource, row: dict[str, Any]) -> str:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- schema/table are spec-validated identifiers; values are bound as %s parameters
+        found = conn.execute(
+            f"SELECT xmin::text AS xmin FROM {schema}.{r.table} WHERE id = %s",
+            (row["id"],),
+        ).fetchone()
+        assert found is not None  # the row was just loaded in this transaction
+        return row_etag(row, found["xmin"])
+
     def load(
         conn: psycopg.Connection[Any],
         r: Resource,
@@ -1099,7 +1111,7 @@ def create_app(
             name=f"delete_preflight_{r.name}",
         )
         def delete_preflight(record_id: int, caller: Caller) -> dict[str, Any]:
-            """1.4.0: what a delete confirmation binds to, for a caller who may delete (not only read).
+            """2.0.0: what a delete confirmation binds to, for a caller who may delete (not only read).
 
             ``etag`` changes with any stored value, so a record deleted and re-imported with the same id
             and version but other content no longer matches the confirmed question.
@@ -1107,7 +1119,8 @@ def create_app(
             allow(caller, f"{cell.name}.{r.name}:delete", r.name, str(record_id))
             with bound(caller) as conn:
                 row = load(conn, r, record_id)
-            return {"id": row["id"], "version": row["version"], "etag": row_etag(row)}
+                etag = etag_of(conn, r, row)
+            return {"id": row["id"], "version": row["version"], "etag": etag}
 
         @app.post(f"/v1/{r.plural}", status_code=201, name=f"create_{r.name}")
         def create(
@@ -1329,8 +1342,11 @@ def create_app(
                             "version": before["version"],
                         },
                     )
-                # 1.4.0: the same id and version with other content (a re-import) is another record.
-                if expected_etag is not None and row_etag(before) != expected_etag:
+                # 2.0.0: the same id and version with other content (a re-import) is another record.
+                if (
+                    expected_etag is not None
+                    and etag_of(work.conn, r, before) != expected_etag
+                ):
                     raise HTTPException(
                         status_code=409,
                         detail={

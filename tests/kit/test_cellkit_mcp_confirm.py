@@ -71,7 +71,7 @@ def accept(confirm: bool):
     return AcceptedElicitation(data=kit_mcp.Confirm(confirm=confirm))
 
 
-ETAG = "ab" * 32  # a record etag as the delete preflight returns it (1.4.0)
+ETAG = "ab" * 32  # a record etag as the delete preflight returns it (2.0.0)
 PREFLIGHT = r"/v1/[a-z-]+/\d+/delete-preflight"
 BOUND = f"\nVersion: 1, content {ETAG}."  # what make_server's preflight adds to a delete question
 
@@ -95,7 +95,7 @@ def make_server(cell=None):
 
 
 def lookups(seen: list[httpx.Request]) -> list[str]:
-    """1.4.0: the delete preflight a delete question reads the version and etag from."""
+    """2.0.0: the delete preflight a delete question reads the version and etag from."""
     return [
         r.url.path
         for r in seen
@@ -958,7 +958,7 @@ def test_a_token_file_that_cannot_be_read_says_so(tmp_path, monkeypatch):
     assert seen == []
 
 
-# --- 1.4.0: preflight checked with :delete, etag bound, versionless answers refused ---------------
+# --- 2.0.0: preflight checked with :delete, etag bound, versionless answers refused ---------------
 
 
 def test_a_reimport_at_the_same_version_is_asked_again():
