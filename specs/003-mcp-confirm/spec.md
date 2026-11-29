@@ -93,6 +93,11 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   sealing key would each keep their own store, so a replay could land on another process. Every
   `<cell>-mcp` runs as one stdio process per person today; a shared store is needed before that
   changes.
+- (1.2.5 review) On 2026-07-28, a client that declared form support in the first round but does
+  not repeat its capabilities in the answering round, and whose token changed in between, gets
+  `cancelled: not confirmed`: the SDK drops the stale answer and checks the current round's
+  capabilities before asking again. Fail-closed (nothing is sent); the person calls the tool again
+  and sees the question for the new token.
 - An extension tool with `confirm=True` validates its arguments twice in the first round (once by
   `call_tool`, once to build the question). No extension uses `confirm=True` yet; cache the first
   result if one with a costly validator appears.
