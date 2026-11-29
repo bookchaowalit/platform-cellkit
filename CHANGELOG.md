@@ -2,6 +2,10 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## Unreleased
+- mcp (Codex review): an error raised before the yes whose `__cause__`/`__context__` chain loops ends the call with `cancelled: not confirmed` instead of hanging.
+- Red: tests/kit/test_cellkit_mcp_confirm.py (cyclic exception chain).
+
 ## 2.0.2 (2026-11-29)
 - app (Codex review of 2.0.0): the delete etag writes an instant as whole microseconds since the epoch instead of `astimezone(UTC)`, which raised `OverflowError` (a 500 from `delete-preflight`) for a stored time such as `9999-12-31 23:59-05`. Etags change once, so a form left open across the deploy is asked again (409 on 1.x rounds).
 - Red: tests/kit/test_cellkit_delete_version.py (edge-of-calendar instants).
