@@ -1006,3 +1006,31 @@ def test_an_answer_without_a_version_is_refused_before_asking(found):
     ):
         run(server, "kit-sample.part.delete", {"id": 9}, ctx)
     assert ctx.asked == []
+
+
+def test_a_replayed_sealed_round_is_refused_before_the_preflight():
+    """Codex review of 2.0.0: a replay after the delete says "already used", not 404 or a new form."""
+    gone = [False]
+    seen: list[httpx.Request] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "DELETE":
+            gone[0] = True
+            return httpx.Response(204, request=request)
+        if gone[0]:
+            return httpx.Response(
+                404, json={"detail": {"error": "not_found"}}, request=request
+            )
+        return httpx.Response(
+            200, json={"id": 9, "version": 1, "etag": ETAG}, request=request
+        )
+
+    client = httpx.Client(base_url=API, transport=httpx.MockTransport(reply))
+    server = kit_mcp.build_server(load(FIXTURE_SPEC), client, lambda: TOKEN)
+    answer, state = answered_round(server)
+    sealed_run(server, "mcp1.token-R", {"id": 9}, RoundContext(answer, state))
+    before = len(seen)
+    with pytest.raises(ToolError, match=r"^cancelled: confirmation already used "):
+        sealed_run(server, "mcp1.token-R", {"id": 9}, RoundContext(answer, state))
+    assert len(seen) == before  # no preflight, no DELETE

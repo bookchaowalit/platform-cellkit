@@ -1118,9 +1118,22 @@ def create_app(
             """
             allow(caller, f"{cell.name}.{r.name}:delete", r.name, str(record_id))
             with bound(caller) as conn:
-                row = load(conn, r, record_id)
-                etag = etag_of(conn, r, row)
-            return {"id": row["id"], "version": row["version"], "etag": etag}
+                # One statement, one snapshot: the values and xmin name the same row version
+                # (Codex review: two SELECTs under READ COMMITTED could mix an update in).
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- schema/table are spec-validated identifiers; values are bound as %s parameters
+                found = conn.execute(
+                    f"SELECT {r.select}, xmin::text AS xmin FROM {schema}.{r.table} WHERE id = %s",
+                    (record_id,),
+                ).fetchone()
+            if found is None:
+                raise HTTPException(status_code=404, detail={"error": "not_found"})
+            row = dict(found)
+            xmin = row.pop("xmin")
+            return {
+                "id": row["id"],
+                "version": row["version"],
+                "etag": row_etag(row, xmin),
+            }
 
         @app.post(f"/v1/{r.plural}", status_code=201, name=f"create_{r.name}")
         def create(

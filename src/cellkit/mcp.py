@@ -268,6 +268,7 @@ def confirmation_resolver(
     question: Callable[[dict[str, Any]], str],
     token: Callable[[], str] | None = None,
     bind: Callable[[dict[str, Any]], Binding] | None = None,
+    used: Callable[[str], bool] | None = None,
 ) -> Callable[..., Any]:
     """The SDK resolver that asks (``Elicit``) or decides without asking.
 
@@ -289,6 +290,18 @@ def confirmation_resolver(
             if mode == "require":
                 raise ToolFailed("cancelled: confirmation unavailable")
             return Confirm(confirm=True)  # ask: the 1.1.x behaviour
+        # 2.0.0 (Codex review): a replayed sealed round is refused before the record is looked up,
+        # so a replay after a delete says "already used", not 404 or a new form. spend_round still
+        # decides atomically before the handler runs.
+        if (
+            state.continuation
+            and state.sealed
+            and used is not None
+            and used(state.sealed)
+        ):
+            raise ToolFailed(
+                "cancelled: confirmation already used (a replayed round; call the tool again to be asked again)"
+            )
         # Only now build the question: a message that cannot be built never blocks off/no-form calls.
         text = question(state.payload)
         if token is not None:
@@ -537,6 +550,12 @@ class StrictMCPServer(MCPServer):
             float(getattr(security, "ttl", DEFAULT_STATE_TTL)) + USED_ROUND_MARGIN
         )
 
+    def round_used(self, key: str) -> bool:
+        """True while ``key`` was spent within used_round_ttl (read-only; spend_round still decides)."""
+        with self.used_rounds_lock:
+            spent = self.used_rounds.get(key)
+            return spent is not None and spent > time.time() - self.used_round_ttl
+
     def spend_round(self, key: str) -> Literal["ok", "used", "full"]:
         """Spend a confirmation key: "used" while it was spent within used_round_ttl (a replay),
         "full" when USED_ROUNDS_KEPT unexpired keys are held (refuse rather than forget one)."""
@@ -714,6 +733,9 @@ def build_server(
                 else checked.model_dump(mode="json", exclude_unset=True)
             )
 
+        def round_key(round_id: str) -> str:
+            return hashlib.sha256(f"{name}\0{round_id}".encode()).hexdigest()
+
         def function(**kwargs: Any) -> Any:
             if confirm is not None:
                 outcome = kwargs.get("confirmation")
@@ -729,8 +751,7 @@ def build_server(
                 if state.continuation and state.asked:
                     # The sealed token is unique per round; without a transport (a direct
                     # call_tool) fall back to the plaintext state the SDK handed the resolver.
-                    round_id = state.sealed or f"plain:{state.question}"
-                    key = hashlib.sha256(f"{name}\0{round_id}".encode()).hexdigest()
+                    key = round_key(state.sealed or f"plain:{state.question}")
                     spent = server.spend_round(key)
                     if spent == "used":
                         raise ToolFailed(
@@ -760,7 +781,15 @@ def build_server(
                 if confirm is None
                 else Annotated[
                     ElicitationResult[Confirm],
-                    Resolve(confirmation_resolver(payload, confirm, token, bind)),
+                    Resolve(
+                        confirmation_resolver(
+                            payload,
+                            confirm,
+                            token,
+                            bind,
+                            lambda sealed: server.round_used(round_key(sealed)),
+                        )
+                    ),
                 ],
             )
         )
