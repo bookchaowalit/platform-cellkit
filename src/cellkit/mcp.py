@@ -192,6 +192,9 @@ class CallState:
     # 1.2.4: the bearer token whose workspace the question named; the confirmed call sends it,
     # so a token swapped while the form was open can never act on another workspace.
     token: str | None = None
+    # 1.3.0: the record version the question named; the confirmed DELETE sends it as
+    # expected_version, so a record changed while the form was open is refused (409).
+    version: int | None = None
 
 
 call_state: contextvars.ContextVar[CallState | None] = contextvars.ContextVar(
@@ -253,6 +256,7 @@ def confirmation_resolver(
     payload: Callable[[], dict[str, Any]],
     question: Callable[[dict[str, Any]], str],
     token: Callable[[], str] | None = None,
+    bind: Callable[[dict[str, Any]], int | None] | None = None,
 ) -> Callable[..., Any]:
     """The SDK resolver that asks (``Elicit``) or decides without asking.
 
@@ -286,6 +290,12 @@ def confirmation_resolver(
             except ConfigError as exc:
                 raise ToolFailed(str(exc)) from None
             text = f"{text}\nWhere: {token_scope(state.token)}."
+        if bind is not None:
+            # 1.3.0: read the record with that token and name its version. On 2026-07-28 a record
+            # changed before the answer changes the question, so the SDK asks again.
+            state.version = await anyio.to_thread.run_sync(bind, state.payload)
+            if state.version is not None:
+                text = f"{text}\nVersion: {state.version}."
         state.question = text
         state.asked = True
         return Elicit(state.question, Confirm)
@@ -358,11 +368,16 @@ def api_url(cell: str, environ: Any = None) -> str:
 
 
 def _read_token_file(path: Path) -> str:
-    if path.stat().st_mode & 0o077:
-        raise ConfigError(
-            f"token file {path} must be readable by its owner only (chmod 600)"
-        )
-    return path.read_text(encoding="utf-8").strip()
+    # 1.3.0: a file that is gone or unreadable says so (never its contents), not "not confirmed".
+    try:
+        if path.stat().st_mode & 0o077:
+            raise ConfigError(
+                f"token file {path} must be readable by its owner only (chmod 600)"
+            )
+        return path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise ConfigError(f"cannot read token file {path}: {reason}") from None
 
 
 def _checked(token: str) -> str:
@@ -579,6 +594,14 @@ class StrictMCPServer(MCPServer):
             sent.reset(token)
 
 
+def _expected_version() -> dict[str, Any]:
+    """The confirmed question's record version as DELETE query parameters (none without one)."""
+    state = call_state.get()
+    if state is None or state.version is None:
+        return {}
+    return {"params": {"expected_version": state.version}}
+
+
 def _with_signature(
     function: Callable[..., Any], model: type[Strict], *, confirmation: Any = None
 ) -> Callable[..., Any]:
@@ -667,6 +690,7 @@ def build_server(
         *,
         drop_none: bool,
         confirm: Callable[[dict[str, Any]], str] | None = None,
+        bind: Callable[[dict[str, Any]], int | None] | None = None,
     ) -> None:
         def payload() -> dict[str, Any]:
             checked = model.model_validate(sent.get())
@@ -723,7 +747,7 @@ def build_server(
                 if confirm is None
                 else Annotated[
                     ElicitationResult[Confirm],
-                    Resolve(confirmation_resolver(payload, confirm, token)),
+                    Resolve(confirmation_resolver(payload, confirm, token, bind)),
                 ],
             )
         )
@@ -737,11 +761,26 @@ def build_server(
         handler: Callable[[dict[str, Any]], Any],
     ) -> None:
         question = None
+        bind = None
         if operation == "delete":
             what = r.name.replace("-", " ")
 
             def question(a: dict[str, Any], what: str = what) -> str:
                 return f"Delete {cell.name} {what} {a['id']}? This cannot be undone."
+
+            def bind(a: dict[str, Any], base: str = f"/v1/{r.plural}") -> int | None:
+                try:
+                    found = call("GET", f"{base}/{a['id']}")
+                except ValueError:  # not JSON: say so, never "not confirmed"
+                    raise ToolFailed(
+                        "upstream_error: the record could not be read"
+                    ) from None
+                version = found.get("version") if isinstance(found, dict) else None
+                return (
+                    version
+                    if isinstance(version, int) and not isinstance(version, bool)
+                    else None
+                )
 
         register(
             tool_name(cell, r, operation),
@@ -750,6 +789,7 @@ def build_server(
             handler,
             drop_none=operation == "list",
             confirm=question,
+            bind=bind,
         )
 
     for r in cell.resources:
@@ -793,7 +833,9 @@ def build_server(
             ),
             "delete": (
                 f"Delete a {what} by id (refused while other records reference it).",
-                lambda a, base=base: call("DELETE", f"{base}/{a['id']}"),
+                lambda a, base=base: call(
+                    "DELETE", f"{base}/{a['id']}", **_expected_version()
+                ),
             ),
         }
         for operation in operations:

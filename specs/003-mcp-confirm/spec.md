@@ -26,6 +26,12 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   caller's token (claim `ws`, display only; the fingerprint alone without it; read off the event
   loop), and the confirmed call sends that same token, so a token swapped while the form is open is
   never used; on 2026-07-28 any other token changes the rebuilt question and the SDK asks again.
+  Generated delete tools then read the record with that token and add its version (1.3.0):
+  `Version: <n>.`; the confirmed `DELETE` sends `?expected_version=<n>`, which the API refuses with
+  `409 version_conflict` when the record changed since. A record that cannot be read ends the call
+  with its status (for example `404: not_found`) before anything is asked; on 2026-07-28 a newer
+  version changes the rebuilt question and the SDK asks again. `off` and the no-form shortcut look
+  nothing up and send the `DELETE` without a version, as before.
   The payload is validated once per round: the question is built from it, only when the person is
   actually asked (`off` and the no-form shortcut never call the message builder), and the handler
   receives that same payload. The generated message never includes a token or field values.
@@ -75,9 +81,9 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
 - A spent token is forgotten after ttl + 60 s by the wall clock. If the server clock is then set back
   into the token's lifetime, the SDK accepts it again and a client replay is not caught. This needs
   the host clock to go back more than about 11 minutes; the SDK's own `exp` check fails the same way.
-- The question names the record by id, not by version: a record deleted and re-imported with the
-  same `legacy_id` while the form is open is deleted on the yes. The generated `DELETE` route takes
-  no `expected_version`; binding the version needs that API change first.
+- (fixed in 1.3.0) The question named the record by id, not by version. It now names the version
+  and the `DELETE` expects it. A record deleted and re-imported with the same `legacy_id` moves above
+  its tombstone (`above_tombstone`), so it has a newer version and the confirmed delete is refused.
 - (1.2.4 review) An extension tool with `confirm=True` that sends its own `Authorization` through
   `ext.call()`, or an `httpx.Client` built with `auth`, can send another token than the one the
   question named; its `confirm_message` also runs on the event loop. No extension uses
@@ -85,10 +91,9 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
 - (1.2.4 review) A direct `call_tool()` without a transport (tests, an embedded server) keys a
   2026-07-28 round on the plaintext question, so a second form for the same record is refused as
   used. Every transport goes through `CaptureSealedState`, which keys on the unique sealed token.
-- (1.2.4 review) A token file that cannot be read when the question is built (deleted or
-  unreadable after `<cell>-mcp` started) ends the call with `cancelled: not confirmed`, not with a
-  message about the token file. Fail-closed; next release: turn read errors in `_read_token_file()`
-  into a `ConfigError` that names the file, never the value.
+- (fixed in 1.3.0) A token file that could not be read when the question was built ended the call
+  with `cancelled: not confirmed`. Read errors are now a `ConfigError`,
+  `cannot read token file <path>: <reason>`, never the contents.
 - (1.2.4 review) Spent tokens live in one process. Several server processes sharing the SDK's
   sealing key would each keep their own store, so a replay could land on another process. Every
   `<cell>-mcp` runs as one stdio process per person today; a shared store is needed before that
@@ -131,5 +136,10 @@ elicitation. The API is called only when the person accepts and ticks `confirm`.
   while the form is open is not used (the DELETE carries the token the question named); a 2026-07-28
   answer under another token (another workspace or another user in it) is asked again and sends
   nothing.
+- AC18 (1.3.0): the question names the record version read with the question's token, and the
+  confirmed `DELETE` sends `expected_version`; the API refuses a stale one with `409 version_conflict`
+  and keeps the record; a record that cannot be read is never asked about; a 2026-07-28 answer for an
+  older version is asked again and sends nothing; `off` and the no-form shortcut look nothing up.
+- AC19 (1.3.0): a token file that cannot be read fails with `cannot read token file <path>: ...`.
 - AC14 (1.2.1): `confirm=True` without `confirm_message` fails at registration; a message builder
   that raises does not block `off` or the no-form shortcut.

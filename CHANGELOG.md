@@ -2,6 +2,13 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 1.3.0 (2026-11-29)
+- app: `DELETE /v1/<plural>/{id}?expected_version=<n>` refuses with `409 {"error": "version_conflict", "version": <current>}` when the record is no longer at that version, and keeps it (the same check PATCH has). Without the parameter a delete is unchanged.
+- mcp (SPEC-003): a generated delete tool reads the record with the token the question names, adds `Version: <n>.` to the question and sends the confirmed `DELETE` with `expected_version=<n>`. A record changed while the form was open is refused by the API; on 2026-07-28 the rebuilt question changes and the SDK asks again. A record that cannot be read ends the call with its status before anything is asked. `off` and the no-form shortcut look nothing up, as before.
+- mcp: a token file that is gone or unreadable fails with `cannot read token file <path>: <reason>` (a `ConfigError`, never the contents) instead of `cancelled: not confirmed`.
+- Cells: a delete now makes one more API call (the GET) when the person is asked; tests that count requests see it.
+- Red: tests/kit/test_cellkit_delete_version.py, tests/kit/test_cellkit_mcp_confirm.py (version and token file: 7 fail on 1.2.5).
+
 ## 1.2.5 (2026-11-29)
 - sqlgen: the outbox gets `CREATE INDEX outbox_subject ON <schema>.outbox (subject)`. `above_tombstone()` (a `legacy_id` re-import, since 1.1.11) reads the highest version a subject already sent, which was a scan of the whole outbox. Existing cells add it with their own migration (`SET LOCAL lock_timeout` first, so a publisher batch holding the outbox cannot stall writers behind the build); a cell whose tests compare its migrations with a fresh `sqlgen` schema needs both.
 - Red: tests/kit/test_cellkit_sqlgen.py (outbox indexed by subject: fails on 1.2.4).
