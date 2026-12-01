@@ -265,6 +265,7 @@ class Cell:
     # provisioning creates them like the runtime roles.
     extra_roles: tuple[str, ...] = ()
     root: Path = field(default=Path("."), compare=False)
+    database_readiness: bool = False
 
     @property
     def schema(self) -> str:
@@ -523,6 +524,9 @@ def parse(data: dict[str, Any], root: Path = Path(".")) -> Cell:
     title = str(data.get("title", name))
     if not re.fullmatch(r"[^\x00-\x1f\x7f]{1,100}", title):
         raise SpecError("title must be one line of printable text")
+    database_readiness = data.get("database_readiness", False)
+    if not isinstance(database_readiness, bool):
+        raise SpecError("database_readiness must be a boolean")
     cell = Cell(
         name=name,
         title=title,
@@ -532,6 +536,7 @@ def parse(data: dict[str, Any], root: Path = Path(".")) -> Cell:
         mcp_extend=data.get("mcp_extend"),
         extra_roles=_extra_roles(data.get("extra_roles", [])),
         root=root,
+        database_readiness=database_readiness,
     )
     known = {r.name for r in resources}
     for r in resources:
