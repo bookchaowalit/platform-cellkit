@@ -42,10 +42,18 @@ def configure_api(monkeypatch, **env: str) -> dict[str, Any]:
     captured: dict[str, Any] = {}
 
     def fake_create_app(
-        cell, connect, verifier, platform, publisher_token=lambda: None
+        cell,
+        connect,
+        verifier,
+        platform,
+        publisher_token=lambda: None,
+        *,
+        readiness_connect=None,
     ):
         captured.update(
             cell=cell,
+            connect=connect,
+            readiness_connect=readiness_connect,
             verifier=verifier,
             platform=platform,
             publisher_token=publisher_token,
@@ -115,6 +123,28 @@ def test_the_api_starts_on_loopback_with_the_spec_port_by_default(monkeypatch):
         None,
     )
     assert captured["platform"].base == PLATFORM
+
+
+def test_readiness_uses_the_runtime_role_with_a_shorter_connection_timeout(monkeypatch):
+    captured = configure_api(
+        monkeypatch,
+        KIT_SAMPLE_JWT_PUBLIC_KEY_PEM=PUBLIC_KEY,
+        KIT_SAMPLE_JWT_ISSUER="empire-platform",
+        EMPIRE_PLATFORM_URL=PLATFORM,
+    )
+    calls = []
+
+    class FakeCluster:
+        def connect(self, role, **kwargs):
+            calls.append((role, kwargs))
+
+    monkeypatch.setattr("cellkit.db.default_cluster", lambda _: FakeCluster())
+    server.api()
+
+    captured["connect"]()
+    captured["readiness_connect"]()
+    role = server.cell().role("api")
+    assert calls == [(role, {}), (role, {"connect_timeout": 5})]
 
 
 def test_hosted_mode_listens_on_all_interfaces_and_honours_host_and_port(monkeypatch):
