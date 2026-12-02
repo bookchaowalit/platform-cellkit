@@ -155,7 +155,10 @@ def test_invalid_graceful_shutdown_timeout_refuses_to_start(monkeypatch, value):
     )
     with pytest.raises(SystemExit) as exc:
         server.api()
-    assert str(exc.value) == "CELL_GRACEFUL_SHUTDOWN_SECONDS must be an integer from 1 to 300"
+    assert (
+        str(exc.value)
+        == "CELL_GRACEFUL_SHUTDOWN_SECONDS must be an integer from 1 to 300"
+    )
     assert "uvicorn" not in captured
 
 
