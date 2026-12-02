@@ -31,6 +31,7 @@ def app_root(monkeypatch):
         "KIT_SAMPLE_JWT_IDENTITY_JWKS_URL",
         "KIT_SAMPLE_PUBLISHER_TOKEN",
         "EMPIRE_PLATFORM_URL",
+        "CELL_GRACEFUL_SHUTDOWN_SECONDS",
         "HOST",
         "PORT",
     ):
@@ -115,7 +116,12 @@ def test_the_api_starts_on_loopback_with_the_spec_port_by_default(monkeypatch):
     server.api()
     app, kwargs = captured["uvicorn"]
     assert app == "app-sentinel"
-    assert kwargs == {"host": "127.0.0.1", "port": 3900, "proxy_headers": False}
+    assert kwargs == {
+        "host": "127.0.0.1",
+        "port": 3900,
+        "proxy_headers": False,
+        "timeout_graceful_shutdown": None,
+    }
     assert captured["verifier_args"] == (
         PUBLIC_KEY,
         "empire-platform",
@@ -123,6 +129,34 @@ def test_the_api_starts_on_loopback_with_the_spec_port_by_default(monkeypatch):
         None,
     )
     assert captured["platform"].base == PLATFORM
+
+
+@pytest.mark.parametrize("seconds", [1, 20, 300])
+def test_the_api_honours_the_configured_graceful_shutdown_timeout(monkeypatch, seconds):
+    captured = configure_api(
+        monkeypatch,
+        KIT_SAMPLE_JWT_PUBLIC_KEY_PEM=PUBLIC_KEY,
+        KIT_SAMPLE_JWT_ISSUER="empire-platform",
+        EMPIRE_PLATFORM_URL=PLATFORM,
+        CELL_GRACEFUL_SHUTDOWN_SECONDS=str(seconds),
+    )
+    server.api()
+    assert captured["uvicorn"][1]["timeout_graceful_shutdown"] == seconds
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "1.5", "301", "invalid-value"])
+def test_invalid_graceful_shutdown_timeout_refuses_to_start(monkeypatch, value):
+    captured = configure_api(
+        monkeypatch,
+        KIT_SAMPLE_JWT_PUBLIC_KEY_PEM=PUBLIC_KEY,
+        KIT_SAMPLE_JWT_ISSUER="empire-platform",
+        EMPIRE_PLATFORM_URL=PLATFORM,
+        CELL_GRACEFUL_SHUTDOWN_SECONDS=value,
+    )
+    with pytest.raises(SystemExit) as exc:
+        server.api()
+    assert str(exc.value) == "CELL_GRACEFUL_SHUTDOWN_SECONDS must be an integer from 1 to 300"
+    assert "uvicorn" not in captured
 
 
 def test_readiness_uses_the_runtime_role_with_a_shorter_connection_timeout(monkeypatch):

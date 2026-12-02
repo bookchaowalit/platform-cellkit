@@ -62,6 +62,11 @@ records and calls no other service. The stock API entry point gives the readines
 connection a five-second connection timeout. The probe uses a two-second
 PostgreSQL statement timeout. See [SPEC-005](specs/005-database-readiness/spec.md).
 
+To bound the API request drain on `SIGTERM`, set `CELL_GRACEFUL_SHUTDOWN_SECONDS`
+to an integer from 1 to 300. Set the host's termination allowance longer than
+the Uvicorn timeout. The stock API keeps Uvicorn's default when the setting is
+absent. See [SPEC-006](specs/006-api-graceful-shutdown/spec.md).
+
 ## Changing the kit
 
 1. Spec first (`specs/NNN-<slug>/spec.md`, ADR-0004), red test, then the change.

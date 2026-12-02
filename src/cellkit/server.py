@@ -24,6 +24,19 @@ def cell() -> Cell:
     return load(root / "cell.yaml")
 
 
+def _graceful_shutdown_timeout() -> int | None:
+    value = os.environ.get("CELL_GRACEFUL_SHUTDOWN_SECONDS")
+    if value is None:
+        return None
+    try:
+        seconds = int(value)
+    except ValueError:
+        seconds = 0
+    if 1 <= seconds <= 300:
+        return seconds
+    raise SystemExit("CELL_GRACEFUL_SHUTDOWN_SECONDS must be an integer from 1 to 300")
+
+
 def api() -> None:
     import uvicorn
 
@@ -34,6 +47,7 @@ def api() -> None:
 
     spec = cell()
     env = spec.env
+    shutdown_timeout = _graceful_shutdown_timeout()
     hosted = os.environ.get(f"{env}_DB_MODE") == "hosted"
     pem = os.environ.get(f"{env}_JWT_PUBLIC_KEY_PEM", "").strip()
     jwks_url = os.environ.get(f"{env}_JWT_JWKS_URL", "").strip()
@@ -73,6 +87,7 @@ def api() -> None:
         host=os.environ.get("HOST", "0.0.0.0" if hosted else "127.0.0.1"),
         port=int(os.environ.get("PORT", str(spec.port))),
         proxy_headers=False,
+        timeout_graceful_shutdown=shutdown_timeout,
     )
 
 
