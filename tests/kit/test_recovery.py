@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pgserver
 import pytest
 from psycopg import sql
+from recovery_delivery import replay_recovered_outbox
 from recovery_fixture import restore_fixture_database
 
 PG_BIN = Path(pgserver.__file__).parent / "pginstall" / "bin"
@@ -107,6 +108,15 @@ def test_fixture_database_recovers(request):
                 assert str(
                     api.execute(statement, (record["id"],)).fetchone()[0]
                 ) == str(record["id"])
+            delivery = replay_recovered_outbox(
+                request.getfixturevalue("monkeypatch"),
+                cluster,
+                target,
+                schema,
+                workspace,
+                headers,
+                pending,
+            )
         assert (
             source.execute(
                 "SELECT 1 FROM pg_database WHERE datname = %s", (target,)
@@ -121,6 +131,7 @@ def test_fixture_database_recovers(request):
                 "tables_compared": len(snapshot),
                 "pending_outbox_rows_preserved": pending,
                 "snapshot_data_loss_rows": 0,
+                **delivery,
                 "restore_and_check_seconds": round(time.monotonic() - started, 3),
             }
         )
