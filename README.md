@@ -58,6 +58,7 @@ client that cannot show a form, `require` refuses that client, `off` never asks.
 
 1. Spec first (`specs/NNN-<slug>/spec.md`, ADR-0004), red test, then the change.
 2. `./run-tests.sh` runs the mini cell and both finance fixtures; CI gates coverage.
+   See the [PostgreSQL recovery test](docs/recovery-testing.md) for the restore drill.
 3. Bump `version` in `pyproject.toml` and `__version__` in `src/cellkit/__init__.py`, tag
    `vX.Y.Z`; the release workflow attaches the wheel. Never replace a published release.
 4. Bump the pin in each service on its own schedule; a service is never forced to upgrade.
