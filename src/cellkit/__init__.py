@@ -6,6 +6,6 @@ pins one release of this package. Nothing here is a running service.
 
 from ._sentry import init_sentry as _init_sentry
 
-__version__ = "2.0.2"
+__version__ = "2.1.0rc1"
 
 _init_sentry()
