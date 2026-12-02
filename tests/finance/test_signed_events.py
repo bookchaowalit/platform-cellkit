@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from cellkit import signing
+from cellkit.testing import FixtureRequirement, skip_fixture
 
 _ids, _referencing, event = xr._ids, xr._referencing, xr.event
 reader = xr.reader  # the shared fixture
@@ -48,11 +49,11 @@ def _known(harness, ws):
 
 
 @pytest.fixture
-def setup(harness, reader, monkeypatch):
+def setup(harness, reader, monkeypatch, record_property):
     from cellkit import refs
 
     if not _referencing():
-        pytest.skip("this cell points into no other cell")
+        skip_fixture(record_property, FixtureRequirement.OUTGOING_CROSS_CELL_REFERENCE)
     _, f = _referencing()[0]
     producer = f.references.split(".")[0]
     seed, public = _seed_and_public()
@@ -297,13 +298,13 @@ def test_bad_event_keys_under_enforce_are_a_json_error_from_the_job(
 
 
 def test_enforce_guards_dependents_of_a_referenced_cell(
-    client, harness, reader, platform, monkeypatch
+    client, harness, reader, platform, monkeypatch, record_property
 ):
     """A cell others point at (referenced_by): a forged "dependent" never blocks a delete."""
     from cellkit.contract import make
 
     if not xr._referenced():
-        pytest.skip("nothing points at this cell")
+        skip_fixture(record_property, FixtureRequirement.INCOMING_CROSS_CELL_REFERENCE)
     actor, ws = uuid.uuid4(), uuid.uuid4()
     platform.grants[actor] = set(harness.cell.permissions())
     headers = harness.token(actor, ws)

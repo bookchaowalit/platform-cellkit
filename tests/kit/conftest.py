@@ -17,7 +17,13 @@ _ROOT = Path(tempfile.mkdtemp(prefix="ck-kit-"))
 write_mini_cell(_ROOT)
 os.environ.setdefault("CELLKIT_ROOT", str(_ROOT))
 
-from cellkit.testing import client, harness, owner, platform  # noqa: E402, F401
+from cellkit.testing import (  # noqa: E402, F401
+    client,
+    harness,
+    owner,
+    platform,
+    pytest_collection_modifyitems,
+)
 
 
 @pytest.fixture(scope="session")

@@ -12,7 +12,13 @@ import pytest
 if not os.environ.get("CELLKIT_ROOT"):
     raise pytest.UsageError("set CELLKIT_ROOT to a tests/fixtures/<cell> directory")
 
-from cellkit.testing import client, harness, owner, platform  # noqa: F401
+from cellkit.testing import (  # noqa: F401
+    client,
+    harness,
+    owner,
+    platform,
+    pytest_collection_modifyitems,
+)
 
 
 @pytest.fixture(scope="session")

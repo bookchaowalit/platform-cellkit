@@ -1,7 +1,7 @@
 # Self-contained mini cell for the cellkit characterization tests (not this cell's spec).
 # Covers: a ref between two resources, a self-ref, enums with and without defaults,
 # defaults, unique (field and pair), json object/array, bool, date and timestamp fields,
-# a date range, integer and real bounds, filters, a graph, and legacy import rewrites.
+# a date range, integer and real bounds, exact decimals, filters, a graph, and legacy import rewrites.
 cell: kit-sample
 title: Kit sample
 port: 3900
@@ -25,6 +25,7 @@ resources:
       category: {type: enum, values: [alpha, beta]}
       quantity: {type: int, min: 0, max: 100, default: 1}
       weight: {type: real, min: 0}
+      precise_weight: {type: decimal, min: 0}
       active: {type: bool, default: true}
       starts_on: {type: date}
       ends_on: {type: date}
