@@ -1,6 +1,7 @@
 """Synthetic restore acceptance for the CellKit fixture and its consuming cells."""
 
 import json
+import os
 import time
 import uuid
 from pathlib import Path
@@ -117,6 +118,13 @@ def test_fixture_database_recovers(request):
                 headers,
                 pending,
             )
+            if pending and os.environ.get("CELLKIT_RECOVERY_GRAPH") == "1":
+                assert delivery["receiver"] == "platform-http"
+                assert delivery["http_denials"] == {
+                    "audience": 401,
+                    "permission": 403,
+                    "workspace": 403,
+                }
         assert (
             source.execute(
                 "SELECT 1 FROM pg_database WHERE datname = %s", (target,)
