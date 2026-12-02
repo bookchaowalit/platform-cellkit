@@ -19,7 +19,7 @@ import pytest
 
 from cellkit.publisher import publish_pending
 from cellkit.spec import LEGACY_LIMIT, Cell, Resource
-from cellkit.testing import body, sample
+from cellkit.testing import FixtureRequirement, body, sample, skip_fixture
 
 __all__ = [
     "pytest_generate_tests",
@@ -162,11 +162,13 @@ def test_executions_are_bound_to_the_record(client, owner, harness, platform, re
     )
 
 
-def test_no_reference_across_workspaces(client, owner, harness, platform, resource):
+def test_no_reference_across_workspaces(
+    client, owner, harness, platform, resource, record_property
+):
     cell, r = harness.cell, resource
     refs = [f for f in r.refs if f.to != r.name]
     if not refs:
-        pytest.skip("no refs to other resources")
+        skip_fixture(record_property, FixtureRequirement.OTHER_RESOURCE_REFERENCE)
     target = make(client, owner, cell, cell.resource(refs[0].to))
     other_actor = uuid.uuid4()
     platform.grants[other_actor] = set(cell.permissions())
@@ -408,12 +410,14 @@ def test_version_conflict(client, owner, harness, resource):
     assert stale.json()["detail"]["version"] == record["version"]
 
 
-def test_money_patch_needs_the_version(client, owner, harness, resource):
+def test_money_patch_needs_the_version(
+    client, owner, harness, resource, record_property
+):
     """SPEC-009: a PATCH that sends a money field must name the version it changes."""
     cell, r = harness.cell, resource
     money = [f for f in r.fields if f.type == "money"]
     if not money:
-        pytest.skip("no money fields")
+        skip_fixture(record_property, FixtureRequirement.MONEY)
     record = make(client, owner, cell, r, everything=True)
     path = f"/v1/{r.plural}/{record['id']}"
     f = money[0]
@@ -438,10 +442,10 @@ def test_money_patch_needs_the_version(client, owner, harness, resource):
     assert client.patch(path, headers=owner, json=unversioned).status_code == 200
 
 
-def test_missing_reference(client, owner, harness, resource):
+def test_missing_reference(client, owner, harness, resource, record_property):
     cell, r = harness.cell, resource
     if not r.refs:
-        pytest.skip("no refs")
+        skip_fixture(record_property, FixtureRequirement.LOCAL_REFERENCE)
     f = r.refs[0]
     refs = {
         g.to: make(client, owner, cell, cell.resource(g.to))["id"]
@@ -454,10 +458,12 @@ def test_missing_reference(client, owner, harness, resource):
     )
 
 
-def test_publisher_delivers_the_outbox(client, owner, harness, platform, resource):
+def test_publisher_delivers_the_outbox(
+    client, owner, harness, platform, resource, record_property
+):
     cell, r = harness.cell, resource
     if r.graph is None:
-        pytest.skip("no graph events")
+        skip_fixture(record_property, FixtureRequirement.GRAPH_EVENTS)
     record = make(client, owner, cell, r)
     token = owner["Authorization"].removeprefix("Bearer ")
     with harness.cluster.connect(cell.role("publisher")) as conn:
@@ -467,7 +473,7 @@ def test_publisher_delivers_the_outbox(client, owner, harness, platform, resourc
 
 
 def test_inline_publish_failure_is_reported(
-    harness, platform, owner, resource, monkeypatch
+    harness, platform, owner, resource, monkeypatch, record_property
 ):
     """A failed inline publish keeps the request successful (the cron sweep retries) but reaches Sentry."""
     from fastapi.testclient import TestClient
@@ -478,7 +484,7 @@ def test_inline_publish_failure_is_reported(
 
     cell, r = harness.cell, resource
     if r.graph is None:
-        pytest.skip("no graph events")
+        skip_fixture(record_property, FixtureRequirement.GRAPH_EVENTS)
     captured: list[BaseException] = []
     monkeypatch.setattr(app_module, "capture", captured.append)
 
@@ -513,10 +519,12 @@ _LOW_HIGH: dict[str, tuple[Any, Any]] = {
 }
 
 
-def test_ranges_keep_start_before_end(client, owner, harness, resource):
+def test_ranges_keep_start_before_end(
+    client, owner, harness, resource, record_property
+):
     cell, r = harness.cell, resource
     if not r.ranges:
-        pytest.skip("no ranges")
+        skip_fixture(record_property, FixtureRequirement.RANGE)
     refs = {
         f.target: make(client, owner, cell, cell.resource(f.target))["id"]
         for f in r.refs
@@ -547,11 +555,11 @@ def test_ranges_keep_start_before_end(client, owner, harness, resource):
         assert resent.status_code == 200, resent.text
 
 
-def test_date_bounds_narrow_the_list(client, owner, harness, resource):
+def test_date_bounds_narrow_the_list(client, owner, harness, resource, record_property):
     """SPEC-007: <field>_from / <field>_to on every date and timestamp field, inclusive."""
     cell, r = harness.cell, resource
     if not r.bounds:
-        pytest.skip("no date or timestamp fields")
+        skip_fixture(record_property, FixtureRequirement.DATE_OR_TIMESTAMP)
     for n, f in enumerate(x for x in r.fields if x.type in ("date", "timestamp")):
         low, high = _LOW_HIGH[f.type]
         # A field in a range gets the same value as its partner, so the range rule never refuses it.
@@ -772,7 +780,7 @@ def test_spec_refuses_bad_ranges():
     assert ok.resource("item").ranges == (("a", "b"),)
 
 
-def test_numbers_fit_their_columns(client, owner, harness, resource):
+def test_numbers_fit_their_columns(client, owner, harness, resource, record_property):
     """An integer past its column (int = 32-bit) or a real that is NaN/Infinity is a 422, not a 500 or a silent null."""
     cell, r = harness.cell, resource
     ints = [
@@ -780,7 +788,7 @@ def test_numbers_fit_their_columns(client, owner, harness, resource):
     ]
     reals = [f for f in r.fields if f.type == "real"]
     if not ints and not reals:
-        pytest.skip("no int or real fields")
+        skip_fixture(record_property, FixtureRequirement.UNBOUNDED_INT_OR_REAL)
     refs = {
         f.target: make(client, owner, cell, cell.resource(f.target))["id"]
         for f in r.refs
@@ -819,12 +827,12 @@ _EXACT: dict[str, tuple[list[tuple[Any, str]], list[str]]] = {
 }
 
 
-def test_money_is_exact(client, owner, harness, resource):
+def test_money_is_exact(client, owner, harness, resource, record_property):
     """SPEC-003 AC-01..AC-04: money and decimal fields store and return exact decimal strings."""
     cell, r = harness.cell, resource
     fields = [f for f in r.fields if f.type in _EXACT]
     if not fields:
-        pytest.skip("no money or decimal fields")
+        skip_fixture(record_property, FixtureRequirement.EXACT_AMOUNT)
     refs = {
         f.target: make(client, owner, cell, cell.resource(f.target))["id"]
         for f in r.refs
@@ -859,12 +867,12 @@ def test_money_is_exact(client, owner, harness, resource):
             assert refused.status_code == 422, (f.name, raw, refused.text)
 
 
-def test_currency_is_iso_4217(client, owner, harness, resource):
+def test_currency_is_iso_4217(client, owner, harness, resource, record_property):
     """SPEC-003 AC-05: currency fields take three upper-case letters only, in the API and the database."""
     cell, r = harness.cell, resource
     fields = [f for f in r.fields if f.type == "currency"]
     if not fields:
-        pytest.skip("no currency fields")
+        skip_fixture(record_property, FixtureRequirement.CURRENCY)
     refs = {
         f.target: make(client, owner, cell, cell.resource(f.target))["id"]
         for f in r.refs

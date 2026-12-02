@@ -77,3 +77,7 @@ absent. See [SPEC-006](specs/006-api-graceful-shutdown/spec.md).
 
 Semantic versioning: a change that alters generated SQL, routes or permissions for an existing
 `cell.yaml` is a major version.
+
+CellKit records fixture applicability in JUnit evidence. Core requires a passing case of the
+same test implementation before it accounts for a resource-specific omission. See the
+[fixture applicability spec](specs/006-fixture-applicability/spec.md) for the report fields.

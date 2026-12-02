@@ -13,11 +13,12 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import jwt
 import pytest
@@ -32,6 +33,41 @@ from cellkit.platform import Action, Denied, PlatformUnavailable
 from cellkit.spec import NUMERIC, Cell, Field, Resource, load
 
 ISSUER = "empire-platform-test"
+
+
+class FixtureRequirement(StrEnum):
+    """Capabilities a resource or cell spec may omit."""
+
+    LOCAL_REFERENCE = "local_reference"
+    OTHER_RESOURCE_REFERENCE = "other_resource_reference"
+    CROSS_CELL_REFERENCE = "cross_cell_reference"
+    OUTGOING_CROSS_CELL_REFERENCE = "outgoing_cross_cell_reference"
+    INCOMING_CROSS_CELL_REFERENCE = "incoming_cross_cell_reference"
+    GRAPH_EVENTS = "graph_events"
+    RANGE = "range_fields"
+    DATE_OR_TIMESTAMP = "date_or_timestamp"
+    UNBOUNDED_INT_OR_REAL = "unbounded_int_or_real"
+    EXACT_AMOUNT = "money_or_decimal_field"
+    MONEY = "money_field"
+    CURRENCY = "currency_field"
+
+
+def skip_fixture(
+    record_property: Callable[[str, str], None], requirement: FixtureRequirement
+) -> NoReturn:
+    """Record why an otherwise applicable contract cannot run against this spec."""
+    record_property("cellkit.not_applicable", requirement.value)
+    pytest.skip(f"fixture requires {requirement.value}")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Keep one implementation identity when a contract is imported by several suites."""
+    for item in items:
+        if isinstance(item, pytest.Function):
+            fn = item.function
+            evidence = ("cellkit.test_function", f"{fn.__module__}.{fn.__qualname__}")
+            if evidence not in item.user_properties:
+                item.user_properties.append(evidence)
 
 
 @dataclass
