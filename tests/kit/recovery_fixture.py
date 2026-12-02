@@ -5,22 +5,17 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import psycopg
-from psycopg import sql
 
 
-@contextmanager
-def restore_fixture_database(
-    source: psycopg.Connection[Any], binaries: Path
-) -> Iterator[str]:
-    """Dump a synthetic fixture and restore it to a new database in the same test cluster."""
-    socket_dir = Path(source.info.host)
+def _private_fixture_socket(conn: psycopg.Connection[Any]) -> Path:
+    socket_dir = Path(conn.info.host)
     root = socket_dir.parent
     if (
         not socket_dir.is_absolute()
@@ -30,72 +25,85 @@ def restore_fixture_database(
         or not socket_dir.is_dir()
         or root.stat().st_uid != os.getuid()
         or root.stat().st_mode & 0o077
-        or source.info.user != "postgres"
+        or conn.info.user != "postgres"
     ):
         raise ValueError("recovery requires a private test fixture")
-    settings = source.execute(
-        "SELECT current_setting('data_directory'), current_setting('listen_addresses'), "
-        "pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()"
+    settings = conn.execute(
+        "SELECT current_setting('data_directory'), current_setting('listen_addresses')"
     ).fetchone()
-    if settings is None or settings[:2] != (str(root / "data"), ""):
+    if settings != (str(root / "data"), ""):
         raise ValueError("recovery requires a private test fixture with TCP disabled")
+    return socket_dir
 
+
+def _run_fixture_tool(
+    conn: psycopg.Connection[Any],
+    socket_dir: Path,
+    binaries: Path,
+    tool: str,
+    *args: str,
+) -> None:
     env = {
         "PGHOST": str(socket_dir),
-        "PGPORT": str(source.info.port),
+        "PGPORT": str(conn.info.port),
         "PGUSER": "postgres",
         "PGCONNECT_TIMEOUT": "5",
     }
-
-    def run(tool: str, *args: str) -> None:
-        result = subprocess.run(
-            [str(binaries / tool), "--no-password", *args],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
+    result = subprocess.run(
+        [str(binaries / tool), "--no-password", "--dbname", conn.info.dbname, *args],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"{tool} failed in the local restore drill (exit {result.returncode})"
         )
-        if result.returncode:
-            raise RuntimeError(
-                f"{tool} failed in the local restore drill (exit {result.returncode})"
-            )
 
-    target = f"recovery_{uuid.uuid4().hex}"
+
+@contextmanager
+def archive_fixture_database(
+    source: psycopg.Connection[Any], binaries: Path
+) -> Iterator[Path]:
+    """Capture the synthetic database; keep the archive in a private scratch directory."""
+    socket_dir = _private_fixture_socket(source)
     with tempfile.TemporaryDirectory(prefix="cell-restore-") as tmp:
-        archive = str(Path(tmp) / "fixture.dump")
-        run(
+        archive = Path(tmp) / "fixture.dump"
+        archive.touch(mode=0o600, exist_ok=False)
+        _run_fixture_tool(
+            source,
+            socket_dir,
+            binaries,
             "pg_dump",
             "--format=custom",
             "--file",
-            archive,
-            "--dbname",
-            source.info.dbname,
+            str(archive),
         )
-        with psycopg.connect(
-            host=str(socket_dir),
-            port=source.info.port,
-            user="postgres",
-            dbname="postgres",
-            connect_timeout=5,
-            autocommit=True,
-        ) as admin:
-            admin.execute(
-                sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0").format(
-                    sql.Identifier(target), sql.Identifier(settings[2])
-                )
-            )
-            try:
-                run(
+        yield archive
+
+
+@contextmanager
+def restore_fixture_database(cluster, archive: Path, binaries: Path):
+    """Build a fresh cluster with the same cell's role bootstrap, then restore the archive."""
+    with tempfile.TemporaryDirectory(prefix="cell-target-") as tmp:
+        root = Path(tmp)
+        target = replace(cluster, data_dir=root / "data", socket_dir=root / "sock")
+        target.init()
+        try:
+            target.start()
+            target.bootstrap()
+            with target.connect("postgres") as restored:
+                _run_fixture_tool(
+                    restored,
+                    _private_fixture_socket(restored),
+                    binaries,
                     "pg_restore",
                     "--exit-on-error",
                     "--single-transaction",
-                    "--dbname",
-                    target,
-                    archive,
+                    str(archive),
                 )
-                yield target
-            finally:
-                admin.execute(
-                    sql.SQL("DROP DATABASE {}").format(sql.Identifier(target))
-                )
+            yield target
+        finally:
+            target.stop()

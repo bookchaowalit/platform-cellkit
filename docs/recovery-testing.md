@@ -1,10 +1,14 @@
 # PostgreSQL recovery test
 
 The recovery test creates a synthetic record through a cell's existing API
-fixture, dumps the disposable PostgreSQL database, and restores it into a
-new database on the same private Unix socket. It compares the rows, migration
-ledger, and table RLS flags. It checks that the API role can read the record
-in its workspace and sees no matching row with an unrelated or unset workspace.
+fixture and captures a PostgreSQL archive while fixture writes are paused. The
+source API acknowledges a second record after the archive. The test provisions
+roles through the cell's bootstrap in a fresh cluster on a separate private
+Unix socket, then restores the archive. It verifies distinct PostgreSQL system
+identifiers and the snapshot's rows, migration ledger, and RLS flags. The
+recovered API reads the first record and returns 404 for the record written
+after the archive. The database role sees no matching row with an unrelated or
+unset workspace.
 The test counts pending outbox rows for the fixture workspace. The cell spec
 determines whether the seeded resource emits graph events.
 It runs the restored cell's publisher, simulates a lost acknowledgement after
@@ -51,7 +55,16 @@ CELLKIT_RECOVERY_GRAPH=1 PYTHONPATH="$platform_paths" \
 Record the cell and Platform revisions, table count, pending and delivered
 outbox counts, duplicate retries, receiver type, and HTTP denial statuses.
 The normal kit suite uses an in-memory receiver and reports it as `fixture`.
-The measured time covers the local dump, restore, and acceptance checks. This
-exercise uses the existing fixture roles. Hosted branch recovery, role provisioning,
-provider retention, hosted network and identity configuration, and service
-RPO/RTO require separate evidence.
+
+| Evidence field | Local measurement |
+| --- | --- |
+| `recovery_database_ready_seconds` | Simulated incident to cluster startup, role bootstrap, and completed restore |
+| `recovery_api_read_seconds` | Simulated incident to the first authenticated read of the recovered record, after comparing the restored snapshot |
+| `synthetic_ack_gap_seconds` | Acknowledgement of the recovered record to the simulated incident after the later write |
+| `acknowledged_post_snapshot_writes_outside_recovery` | Acknowledged source records after the archive that are absent from the restored API |
+| `restore_and_check_seconds` | Local archive, simulated write gap, restore, and acceptance checks |
+
+The acceptance record includes `snapshot_data_loss_rows` relative to the
+archive and `separate_destination_cluster`. Hosted branch recovery, role
+provisioning, provider retention, hosted network and identity configuration,
+and service RPO/RTO require separate evidence.
