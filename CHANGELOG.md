@@ -3,6 +3,9 @@
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
 ## Unreleased
+- app (FIX-LIST 2026-12-10, write-only callers could read records): `POST` and `PATCH` return the whole record only when the caller also has `<cell>.<resource>:read` on it; a caller with `:write` alone gets `{id, version}`. Before, an empty `PATCH` returned every stored value of any record in the workspace to a write-only grant (diary entries, health measurements, finance rows). A refused or unavailable read check after a committed write answers `{id, version}`, never an error. Each write makes one more `/v1/authz/decide` call.
+- Cells: callers that create or change records with a write-only token and read fields other than `id`/`version` from the answer must read the record (`GET`) with a read grant instead.
+- Red: tests/kit/test_cellkit_write_only.py.
 - mcp (Codex review): an error raised before the yes whose `__cause__`/`__context__` chain loops ends the call with `cancelled: not confirmed` instead of hanging.
 - Red: tests/kit/test_cellkit_mcp_confirm.py (cyclic exception chain).
 

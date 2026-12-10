@@ -17,6 +17,7 @@ Routes for every resource (``<plural>`` from the spec)::
     GET    /v1/<plural>/{id}            one record
     POST   /v1/<plural>                 create (Idempotency-Key; legacy_id keeps the old id)
     PATCH  /v1/<plural>/{id}            change fields (expected_version; required with a money field, SPEC-009)
+    (POST and PATCH return the whole record only with ``:read``; a write-only grant gets {id, version}, 2.1.0)
     DELETE /v1/<plural>/{id}            delete (expected_version / expected_etag refuse a changed record, 1.3.0 / 2.0.0)
     GET    /v1/<plural>/{id}/delete-preflight  version and etag, checked with :delete (2.0.0)
     POST   /v1/<plural>/erase           delete the caller's workspace records in batches (SPEC-008)
@@ -596,6 +597,26 @@ def create_app(
             if not_found:
                 raise HTTPException(status_code=404, detail={"error": "not_found"})
             raise HTTPException(status_code=403, detail={"error": "deny"})
+
+    def answer(caller: Principal, r: Resource, row: dict[str, Any]) -> dict[str, Any]:
+        """What a create or update returns: the whole record only to a caller who may read it.
+
+        A write grant alone (``:write`` without ``:read``) gets ``{id, version}``, so it
+        cannot be used to read stored values (an empty PATCH used to return the whole row).
+        The write is already committed here, so an authorization outage or refusal makes the
+        answer smaller instead of turning a done write into an error.
+        """
+        try:
+            readable = platform.decide(
+                caller.token,
+                caller.channel,
+                Action(f"{cell.name}.{r.name}:read", r.name, str(row["id"])),
+            )
+        except (Denied, PlatformUnavailable):
+            readable = False
+        if readable:
+            return out(row)
+        return {"id": row["id"], "version": row["version"]}
 
     def write(
         caller: Principal,
@@ -1240,7 +1261,7 @@ def create_app(
             )
             publish_soon(background, caller)
             relay_soon(background, caller)
-            return out(row)
+            return answer(caller, r, row)
 
         @app.patch(f"/v1/{r.plural}/{{record_id}}", name=f"update_{r.name}")
         def update(
@@ -1320,7 +1341,7 @@ def create_app(
             )
             publish_soon(background, caller)
             relay_soon(background, caller)
-            return out(row)
+            return answer(caller, r, row)
 
         @app.delete(
             f"/v1/{r.plural}/{{record_id}}", status_code=204, name=f"delete_{r.name}"
