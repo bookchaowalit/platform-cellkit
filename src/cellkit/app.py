@@ -59,6 +59,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import (
@@ -495,6 +496,8 @@ def create_app(
     verifier: TokenVerifier,
     platform: Platform,
     publisher_token: Callable[[], str | None] = lambda: None,
+    *,
+    readiness_connect: Callable[[], psycopg.Connection[Any]] | None = None,
 ) -> FastAPI:
     # /openapi.json stays public (describe_cell reads it); no Swagger or ReDoc pages.
     app = FastAPI(
@@ -1526,4 +1529,40 @@ def create_app(
         )
     for r in cell.resources:
         register(r)
+
+    if cell.database_readiness and not any(
+        isinstance(route, APIRoute)
+        and route.path == "/readyz"
+        and route.methods is not None
+        and "GET" in route.methods
+        for route in app.routes
+    ):
+        checks = [
+            sql.SQL("SELECT 1 FROM (SELECT {} FROM {} LIMIT 0) AS resource").format(
+                sql.SQL(", ").join(map(sql.Identifier, resource.select.split(", "))),
+                sql.Identifier(schema, resource.table),
+            )
+            for resource in cell.resources
+        ]
+        # One statement validates all readable columns without fetching workspace rows.
+        readiness_query = (
+            sql.SQL(" UNION ALL ").join(checks) if checks else sql.SQL("SELECT 1")
+        )
+        connect_probe = readiness_connect or connect
+
+        @app.get("/readyz", responses={503: {"description": "Database unavailable"}})
+        def ready(response: Response) -> dict[str, str]:
+            response.headers["Cache-Control"] = "no-store"
+            try:
+                with connect_probe() as conn, conn.transaction():
+                    conn.execute("SET TRANSACTION READ ONLY")
+                    conn.execute("SET LOCAL statement_timeout = '2s'")
+                    conn.execute(readiness_query)
+            except (psycopg.Error, SystemExit):
+                # HostedCluster uses SystemExit for a missing database URL. Keep both
+                # configuration and driver diagnostics out of this public response.
+                response.status_code = 503
+                return {"status": "not_ready"}
+            return {"status": "ready"}
+
     return app

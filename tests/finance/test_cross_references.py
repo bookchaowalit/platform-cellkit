@@ -12,7 +12,7 @@ import pytest
 
 from cellkit.contract import make
 from cellkit.spec import SpecError, load, parse
-from cellkit.testing import body
+from cellkit.testing import FixtureRequirement, body, skip_fixture
 
 ROOT = Path(os.environ["CELLKIT_ROOT"])
 _ids = itertools.count(7_000_000)
@@ -168,9 +168,9 @@ def test_this_cell_declares_its_finance_references():
 # --- AC-01..AC-04, AC-06, AC-07: checks on write ---------------------------------------------------
 
 
-def _skip_without_references():
+def _skip_without_references(record_property):
     if not _referencing():
-        pytest.skip("this cell points into no other cell")
+        skip_fixture(record_property, FixtureRequirement.OUTGOING_CROSS_CELL_REFERENCE)
 
 
 def _post(client, headers, r, field, value):
@@ -178,8 +178,8 @@ def _post(client, headers, r, field, value):
     return client.post(f"/v1/{r.plural}", json=payload, headers=headers)
 
 
-def test_an_unknown_reference_is_refused(client, tenant, reader):
-    _skip_without_references()
+def test_an_unknown_reference_is_refused(client, tenant, reader, record_property):
+    _skip_without_references(record_property)
     _, headers = tenant
     for r, f in _referencing():
         refused = _post(client, headers, r, f, next(_ids))
@@ -191,9 +191,9 @@ def test_an_unknown_reference_is_refused(client, tenant, reader):
 
 
 def test_a_target_just_created_elsewhere_is_accepted_after_a_catch_up(
-    client, tenant, reader
+    client, tenant, reader, record_property
 ):
-    _skip_without_references()
+    _skip_without_references(record_property)
     ws, headers = tenant
     for r, f in _referencing():
         target = next(_ids)
@@ -203,8 +203,10 @@ def test_a_target_just_created_elsewhere_is_accepted_after_a_catch_up(
         assert created.json()[f.name] == target
 
 
-def test_another_workspaces_target_never_counts(client, tenant, reader):
-    _skip_without_references()
+def test_another_workspaces_target_never_counts(
+    client, tenant, reader, record_property
+):
+    _skip_without_references(record_property)
     _, headers = tenant
     for r, f in _referencing():
         target = next(_ids)
@@ -214,8 +216,10 @@ def test_another_workspaces_target_never_counts(client, tenant, reader):
         assert _post(client, headers, r, f, target).status_code == 422
 
 
-def test_deleted_and_closed_targets_are_refused(client, tenant, reader):
-    _skip_without_references()
+def test_deleted_and_closed_targets_are_refused(
+    client, tenant, reader, record_property
+):
+    _skip_without_references(record_property)
     ws, headers = tenant
     for r, f in _referencing():
         gone, closed = next(_ids), next(_ids)
@@ -237,8 +241,8 @@ def test_deleted_and_closed_targets_are_refused(client, tenant, reader):
             }
 
 
-def test_the_highest_version_wins(client, tenant, reader):
-    _skip_without_references()
+def test_the_highest_version_wins(client, tenant, reader, record_property):
+    _skip_without_references(record_property)
     ws, headers = tenant
     for r, f in _referencing():
         target = next(_ids)
@@ -253,8 +257,10 @@ def test_the_highest_version_wins(client, tenant, reader):
         assert _post(client, headers, r, f, target).status_code == 422
 
 
-def test_a_target_recreated_after_a_delete_counts_again(client, tenant, reader):
-    _skip_without_references()
+def test_a_target_recreated_after_a_delete_counts_again(
+    client, tenant, reader, record_property
+):
+    _skip_without_references(record_property)
     ws, headers = tenant
     for r, f in _referencing():
         target = next(_ids)
@@ -264,8 +270,10 @@ def test_a_target_recreated_after_a_delete_counts_again(client, tenant, reader):
         assert _post(client, headers, r, f, target).status_code == 201
 
 
-def test_a_late_duplicate_create_never_revives_a_deleted_target(client, tenant, reader):
-    _skip_without_references()
+def test_a_late_duplicate_create_never_revives_a_deleted_target(
+    client, tenant, reader, record_property
+):
+    _skip_without_references(record_property)
     ws, headers = tenant
     for r, f in _referencing():
         target = next(_ids)
@@ -276,8 +284,10 @@ def test_a_late_duplicate_create_never_revives_a_deleted_target(client, tenant, 
         assert _post(client, headers, r, f, target).status_code == 422
 
 
-def test_a_patch_checks_only_a_changed_reference(client, tenant, reader):
-    _skip_without_references()
+def test_a_patch_checks_only_a_changed_reference(
+    client, tenant, reader, record_property
+):
+    _skip_without_references(record_property)
     ws, headers = tenant
     for r, f in _referencing():
         target = next(_ids)
@@ -304,9 +314,9 @@ def test_a_patch_checks_only_a_changed_reference(client, tenant, reader):
 
 
 def test_without_reference_data_the_write_fails_closed(
-    client, tenant, harness, monkeypatch
+    client, tenant, harness, monkeypatch, record_property
 ):
-    _skip_without_references()
+    _skip_without_references(record_property)
     from cellkit import refs
 
     monkeypatch.setattr(refs, "AUTOTRUST", False)
@@ -318,8 +328,10 @@ def test_without_reference_data_the_write_fails_closed(
     assert refused.json()["detail"] == {"error": "references_unavailable"}
 
 
-def test_the_api_role_sees_only_its_workspaces_targets(harness, tenant, reader):
-    _skip_without_references()
+def test_the_api_role_sees_only_its_workspaces_targets(
+    harness, tenant, reader, record_property
+):
+    _skip_without_references(record_property)
     from cellkit import refs
 
     ws, _ = tenant
@@ -342,8 +354,8 @@ def test_the_api_role_sees_only_its_workspaces_targets(harness, tenant, reader):
     assert theirs not in seen
 
 
-def test_offsets_advance_with_the_rows(harness, reader):
-    _skip_without_references()
+def test_offsets_advance_with_the_rows(harness, reader, record_property):
+    _skip_without_references(record_property)
     from cellkit import refs
 
     _, f = _referencing()[0]
@@ -361,10 +373,10 @@ def test_offsets_advance_with_the_rows(harness, reader):
 
 
 def test_a_referenced_record_cannot_be_deleted_until_its_dependents_go(
-    client, owner, harness, tenant, reader
+    client, owner, harness, tenant, reader, record_property
 ):
     if not _referenced():
-        pytest.skip("nothing points at this cell")
+        skip_fixture(record_property, FixtureRequirement.INCOMING_CROSS_CELL_REFERENCE)
     ws, headers = tenant
     for r in _referenced():
         record = make(client, headers, harness.cell, r)
@@ -392,10 +404,10 @@ def test_a_referenced_record_cannot_be_deleted_until_its_dependents_go(
 
 
 def test_a_delete_without_the_permission_reads_no_reference_data(
-    client, harness, platform, reader
+    client, harness, platform, reader, record_property
 ):
     if not _referenced():
-        pytest.skip("nothing points at this cell")
+        skip_fixture(record_property, FixtureRequirement.INCOMING_CROSS_CELL_REFERENCE)
     r = _referenced()[0]
     actor, ws = uuid.uuid4(), uuid.uuid4()
     platform.grants[actor] = {
@@ -407,9 +419,11 @@ def test_a_delete_without_the_permission_reads_no_reference_data(
     assert reader.reads == reads  # no Kafka catch-up for a caller who may not delete
 
 
-def test_a_dependent_that_moved_away_no_longer_blocks(client, harness, tenant, reader):
+def test_a_dependent_that_moved_away_no_longer_blocks(
+    client, harness, tenant, reader, record_property
+):
     if not _referenced():
-        pytest.skip("nothing points at this cell")
+        skip_fixture(record_property, FixtureRequirement.INCOMING_CROSS_CELL_REFERENCE)
     ws, headers = tenant
     r = _referenced()[0]
     record = make(client, headers, harness.cell, r)
@@ -484,11 +498,13 @@ def test_settings_come_from_the_environment(harness):
     assert refs.sync_connection(harness.cell, {}) is None
 
 
-def test_the_hourly_job_catches_up_references(harness, reader, monkeypatch):
+def test_the_hourly_job_catches_up_references(
+    harness, reader, monkeypatch, record_property
+):
     from cellkit import relay
 
     if not __import__("cellkit.refs", fromlist=["x"]).has_references(harness.cell):
-        pytest.skip("no references")
+        skip_fixture(record_property, FixtureRequirement.CROSS_CELL_REFERENCE)
     target = next(_ids)
     kind = (_referencing() and _referencing()[0][1].references) or (
         f"{_referenced()[0].referenced_by[0].kind}"
@@ -498,11 +514,13 @@ def test_the_hourly_job_catches_up_references(harness, reader, monkeypatch):
         assert relay._catch_up_references(conn, harness.cell) == 1
 
 
-def test_messages_that_are_not_finance_events_are_skipped(harness, reader):
+def test_messages_that_are_not_finance_events_are_skipped(
+    harness, reader, record_property
+):
     from cellkit import refs
 
     if not refs.has_references(harness.cell):
-        pytest.skip("no references")
+        skip_fixture(record_property, FixtureRequirement.CROSS_CELL_REFERENCE)
     reader.add({"probe": True})
     with refs.sync_connection(harness.cell) as conn:
         assert refs.catch_up(conn, harness.cell, reader) == 1
@@ -766,11 +784,13 @@ def test_events_update_the_reference_rows_they_concern():
     assert cur.sql == ["INSERT INTO demo.ref_targets", "INSERT INTO demo.ref_sources"]
 
 
-def test_a_bad_or_forged_message_is_skipped_and_the_position_moves_on(harness, reader):
+def test_a_bad_or_forged_message_is_skipped_and_the_position_moves_on(
+    harness, reader, record_property
+):
     from cellkit import refs
 
     if not _referencing():
-        pytest.skip("this cell points into no other cell")
+        skip_fixture(record_property, FixtureRequirement.OUTGOING_CROSS_CELL_REFERENCE)
     _, f = _referencing()[0]
     ws = uuid.uuid4()
     forged = event(f.references, "created", ws, next(_ids), status="active")
@@ -797,14 +817,14 @@ def test_a_bad_or_forged_message_is_skipped_and_the_position_moves_on(harness, r
 
 
 def test_a_database_failure_keeps_the_position_for_a_retry(
-    harness, reader, monkeypatch
+    harness, reader, monkeypatch, record_property
 ):
     import psycopg as _psycopg
 
     from cellkit import refs
 
     if not _referencing():
-        pytest.skip("this cell points into no other cell")
+        skip_fixture(record_property, FixtureRequirement.OUTGOING_CROSS_CELL_REFERENCE)
     _, f = _referencing()[0]
     reader.add(
         event(f.references, "created", uuid.uuid4(), next(_ids), status="active")
@@ -888,11 +908,11 @@ def test_a_quiet_partition_gets_a_position_so_the_next_read_is_not_stuck(harness
 
 
 def test_an_event_missing_its_reference_field_never_clears_a_dependent(
-    client, harness, tenant, reader
+    client, harness, tenant, reader, record_property
 ):
     """A newer non-delete event without the reference field is malformed: it is skipped."""
     if not _referenced():
-        pytest.skip("nothing points at this cell")
+        skip_fixture(record_property, FixtureRequirement.INCOMING_CROSS_CELL_REFERENCE)
     ws, headers = tenant
     r = _referenced()[0]
     record = make(client, headers, harness.cell, r)

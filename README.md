@@ -42,6 +42,7 @@ from cellkit.contract import *
 | `extend: module:function` | adds custom FastAPI routes |
 | `mcp_extend: module:function` | adds custom MCP tools (`cellkit.mcp.Extension`) |
 | `extra_roles: [relay]` | login roles beyond api and publisher |
+| `database_readiness: true` | exposes `GET /readyz` for deployment checks and monitors |
 | field `pattern: ^...$` | anchored regex, enforced by the API and a CHECK constraint |
 | field `references: <cell>.<resource>` | cross-cell reference (SPEC-006, needs `[kafka]`) |
 | resource `catalog: {in-domain: {field, map, default}}` | platform-empire SPEC-002: on create and when `field` changes, an outbox set event (`<cell>.<resource>.linked`, `mode: replace`, `targets: [empire:platform:domain:<slug>]`, `set_version` = the row's version); `serves-value` works the same with value slugs. Needs `graph:` |
@@ -54,6 +55,18 @@ extension tool added with `ext.add(..., confirm=True, confirm_message=fn)`, asks
 elicitation before it calls the API. `EMPIRE_MCP_CONFIRM=ask` (default) skips the question for a
 client that cannot show a form, `require` refuses that client, `off` never asks.
 
+`GET /health` reports process liveness and the deployed commit. When enabled,
+`GET /readyz` returns 200 if the API database role can query the expected resource
+columns and 503 if the database or schema is unavailable. The probe fetches no
+records and calls no other service. The stock API entry point gives the readiness
+connection a five-second connection timeout. The probe uses a two-second
+PostgreSQL statement timeout. See [SPEC-005](specs/005-database-readiness/spec.md).
+
+To bound the API request drain on `SIGTERM`, set `CELL_GRACEFUL_SHUTDOWN_SECONDS`
+to an integer from 1 to 300. Set the host's termination allowance longer than
+the Uvicorn timeout. The stock API keeps Uvicorn's default when the setting is
+absent. See [SPEC-006](specs/006-api-graceful-shutdown/spec.md).
+
 ## Changing the kit
 
 1. Spec first (`specs/NNN-<slug>/spec.md`, ADR-0004), red test, then the change.
@@ -64,3 +77,7 @@ client that cannot show a form, `require` refuses that client, `off` never asks.
 
 Semantic versioning: a change that alters generated SQL, routes or permissions for an existing
 `cell.yaml` is a major version.
+
+CellKit records fixture applicability in JUnit evidence. Core requires a passing case of the
+same test implementation before it accounts for a resource-specific omission. See the
+[fixture applicability spec](specs/006-fixture-applicability/spec.md) for the report fields.

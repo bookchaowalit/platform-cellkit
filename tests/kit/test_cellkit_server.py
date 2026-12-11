@@ -31,6 +31,7 @@ def app_root(monkeypatch):
         "KIT_SAMPLE_JWT_IDENTITY_JWKS_URL",
         "KIT_SAMPLE_PUBLISHER_TOKEN",
         "EMPIRE_PLATFORM_URL",
+        "CELL_GRACEFUL_SHUTDOWN_SECONDS",
         "HOST",
         "PORT",
     ):
@@ -42,10 +43,18 @@ def configure_api(monkeypatch, **env: str) -> dict[str, Any]:
     captured: dict[str, Any] = {}
 
     def fake_create_app(
-        cell, connect, verifier, platform, publisher_token=lambda: None
+        cell,
+        connect,
+        verifier,
+        platform,
+        publisher_token=lambda: None,
+        *,
+        readiness_connect=None,
     ):
         captured.update(
             cell=cell,
+            connect=connect,
+            readiness_connect=readiness_connect,
             verifier=verifier,
             platform=platform,
             publisher_token=publisher_token,
@@ -107,7 +116,12 @@ def test_the_api_starts_on_loopback_with_the_spec_port_by_default(monkeypatch):
     server.api()
     app, kwargs = captured["uvicorn"]
     assert app == "app-sentinel"
-    assert kwargs == {"host": "127.0.0.1", "port": 3900, "proxy_headers": False}
+    assert kwargs == {
+        "host": "127.0.0.1",
+        "port": 3900,
+        "proxy_headers": False,
+        "timeout_graceful_shutdown": None,
+    }
     assert captured["verifier_args"] == (
         PUBLIC_KEY,
         "empire-platform",
@@ -115,6 +129,59 @@ def test_the_api_starts_on_loopback_with_the_spec_port_by_default(monkeypatch):
         None,
     )
     assert captured["platform"].base == PLATFORM
+
+
+@pytest.mark.parametrize("seconds", [1, 20, 300])
+def test_the_api_honours_the_configured_graceful_shutdown_timeout(monkeypatch, seconds):
+    captured = configure_api(
+        monkeypatch,
+        KIT_SAMPLE_JWT_PUBLIC_KEY_PEM=PUBLIC_KEY,
+        KIT_SAMPLE_JWT_ISSUER="empire-platform",
+        EMPIRE_PLATFORM_URL=PLATFORM,
+        CELL_GRACEFUL_SHUTDOWN_SECONDS=str(seconds),
+    )
+    server.api()
+    assert captured["uvicorn"][1]["timeout_graceful_shutdown"] == seconds
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "1.5", "301", "invalid-value"])
+def test_invalid_graceful_shutdown_timeout_refuses_to_start(monkeypatch, value):
+    captured = configure_api(
+        monkeypatch,
+        KIT_SAMPLE_JWT_PUBLIC_KEY_PEM=PUBLIC_KEY,
+        KIT_SAMPLE_JWT_ISSUER="empire-platform",
+        EMPIRE_PLATFORM_URL=PLATFORM,
+        CELL_GRACEFUL_SHUTDOWN_SECONDS=value,
+    )
+    with pytest.raises(SystemExit) as exc:
+        server.api()
+    assert (
+        str(exc.value)
+        == "CELL_GRACEFUL_SHUTDOWN_SECONDS must be an integer from 1 to 300"
+    )
+    assert "uvicorn" not in captured
+
+
+def test_readiness_uses_the_runtime_role_with_a_shorter_connection_timeout(monkeypatch):
+    captured = configure_api(
+        monkeypatch,
+        KIT_SAMPLE_JWT_PUBLIC_KEY_PEM=PUBLIC_KEY,
+        KIT_SAMPLE_JWT_ISSUER="empire-platform",
+        EMPIRE_PLATFORM_URL=PLATFORM,
+    )
+    calls = []
+
+    class FakeCluster:
+        def connect(self, role, **kwargs):
+            calls.append((role, kwargs))
+
+    monkeypatch.setattr("cellkit.db.default_cluster", lambda _: FakeCluster())
+    server.api()
+
+    captured["connect"]()
+    captured["readiness_connect"]()
+    role = server.cell().role("api")
+    assert calls == [(role, {}), (role, {"connect_timeout": 5})]
 
 
 def test_hosted_mode_listens_on_all_interfaces_and_honours_host_and_port(monkeypatch):
