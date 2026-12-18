@@ -72,6 +72,9 @@ def _checked_base(url: str) -> str:
     return checked_url(url)
 
 
+_checked_url = checked_url
+
+
 def _json_object(response: httpx.Response) -> dict[str, Any]:
     """The body as a JSON object, or {} for an empty, non-JSON or non-object body."""
     try:
@@ -82,18 +85,33 @@ def _json_object(response: httpx.Response) -> dict[str, Any]:
 
 
 class HttpPlatform:
+    """``decide_url`` (``EMPIRE_DECIDE_URL``) sends only ``/v1/authz/decide`` elsewhere, such as
+    platform-identity during the identity cutover; executions and graph events stay on ``base_url``."""
+
     def __init__(
-        self, base_url: str, timeout: float = 10.0, client: httpx.Client | None = None
+        self,
+        base_url: str,
+        timeout: float = 10.0,
+        client: httpx.Client | None = None,
+        decide_url: str | None = None,
     ) -> None:
         self.base = _checked_base(base_url)
+        self.decide_base = (
+            _checked_url(decide_url, "EMPIRE_DECIDE_URL") if decide_url else self.base
+        )
         self.client = client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     def _post(
-        self, path: str, token: str, channel: str, body: dict[str, Any]
+        self,
+        path: str,
+        token: str,
+        channel: str,
+        body: dict[str, Any],
+        base: str | None = None,
     ) -> httpx.Response:
         try:
             return self.client.post(
-                f"{self.base}{path}",
+                f"{base or self.base}{path}",
                 json=body,
                 headers={
                     "Authorization": f"Bearer {token}",
@@ -115,7 +133,9 @@ class HttpPlatform:
         return body
 
     def decide(self, token: str, channel: str, action: Action) -> bool:
-        response = self._post("/v1/authz/decide", token, channel, self._body(action))
+        response = self._post(
+            "/v1/authz/decide", token, channel, self._body(action), self.decide_base
+        )
         if response.status_code == 401:
             raise Denied(401, "unauthenticated", "platform_refused_token")
         if response.status_code == 403:
