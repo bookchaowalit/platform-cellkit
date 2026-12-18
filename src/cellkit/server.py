@@ -77,7 +77,11 @@ def api() -> None:
         spec,
         lambda: cluster.connect(api_role),
         verifier,
-        HttpPlatform(platform_url),
+        # EMPIRE_DECIDE_URL: identity cutover, one cell at a time (platform-identity CANARY-AND-ROLLBACK C2).
+        HttpPlatform(
+            platform_url,
+            decide_url=os.environ.get("EMPIRE_DECIDE_URL", "").strip() or None,
+        ),
         publisher_token=lambda: os.environ.get(f"{env}_PUBLISHER_TOKEN") or None,
         readiness_connect=lambda: cluster.connect(api_role, connect_timeout=5),
     )
