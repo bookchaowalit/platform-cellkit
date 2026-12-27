@@ -36,7 +36,7 @@ import os
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
@@ -583,16 +583,21 @@ def create_app(
         except psycopg.Error as exc:
             if not _connection_lost(exc):
                 raise
-            capture(exc)  # the caller may retry; the owner still learns of it
+            # The caller may retry; the owner still learns of it, without holding up the answer.
+            capture(exc, wait=False)
             raise HTTPException(
                 status_code=503, detail={"error": "unavailable"}
             ) from exc
         finally:
             # Nothing is pending here after a commit, and a read already has its rows: a link that
             # drops during the clean-up must not turn a done request into an error.
-            with suppress(psycopg.Error):
+            try:
                 conn.rollback()
-            conn.close()
+            except psycopg.Error as exc:
+                if not _connection_lost(exc):
+                    raise
+            finally:
+                conn.close()
 
     def allow(
         caller: Principal,

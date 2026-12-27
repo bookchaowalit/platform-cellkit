@@ -9,6 +9,6 @@ A cell keeps one connection per request and no pool, so it should ride out a dat
 | AC-03 | A session lost in the middle of a request, or ended by the server because the transaction sat idle, answers the same 503, not a 500, and the error still reaches Sentry. A link that drops during the clean-up does not change a finished answer. Other database errors stay errors. | `tests/kit/test_outage.py` |
 | AC-04 | Every acknowledged write is there after a crash without a checkpoint. A create retried with the same `Idempotency-Key` makes one record, also when the first one was committed and only its answer was lost. | `tests/kit/test_outage.py` |
 
-A 503 to a write does not say whether it was committed: the session may end after the commit and before the answer. Callers repeat a create with the same `Idempotency-Key`. `PATCH` and `DELETE` take no such key: read the record first, then send `expected_version`, or a repeat could overwrite what somebody else wrote in between.
+A 503 to a write does not say whether it was committed: the session may end after the commit and before the answer. Callers repeat a create with the same `Idempotency-Key`. `PATCH` and `DELETE` take no such key: read the record first, then repeat a `PATCH` with `expected_version` and a `DELETE` with the `expected_etag` of its preflight, or a repeat could change what somebody else wrote in between.
 
 The drill does not measure Neon, Railway or the network between them. Hosted recovery times need their own evidence.

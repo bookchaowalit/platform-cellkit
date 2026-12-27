@@ -125,7 +125,12 @@ def test_a_session_lost_in_mid_request_is_a_503_not_a_500(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reported: list[BaseException] = []
-    monkeypatch.setattr(cellkit_app, "capture", reported.append)
+
+    def capture(exc: BaseException, *, wait: bool = True) -> None:
+        assert not wait, "a slow Sentry must not hold up the 503"
+        reported.append(exc)
+
+    monkeypatch.setattr(cellkit_app, "capture", capture)
     resource = outage.cell.resources[0]
     path = f"/v1/{resource.plural}"
     client = quiet_client(outage, platform)
