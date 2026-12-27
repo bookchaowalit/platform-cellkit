@@ -68,3 +68,14 @@ The acceptance record includes `snapshot_data_loss_rows` relative to the
 archive and `separate_destination_cluster`. Hosted branch recovery, role
 provisioning, provider retention, hosted network and identity configuration,
 and service RPO/RTO require separate evidence.
+
+## Outage drill
+
+`tests/kit/test_outage.py` ([SPEC-007](../specs/007-database-outage/spec.md)) covers the other half: the
+database goes away and comes back under a running API. It crashes its own throwaway PostgreSQL without a
+checkpoint, ends a session in mid-request, and crashes it again while six clients write. It prints how long
+the refusals and the first read after the restart took, and how many acknowledged writes were lost (0).
+
+```sh
+python -m pytest -q -s --tb=line tests/kit/test_outage.py
+```
