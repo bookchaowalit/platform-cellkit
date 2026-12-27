@@ -36,7 +36,7 @@ import os
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
@@ -490,15 +490,17 @@ class Context:
     publish_soon: Callable[[BackgroundTasks, Principal], None]
 
 
-def _connection_lost(exc: psycopg.OperationalError) -> bool:
+def _connection_lost(exc: psycopg.Error) -> bool:
     """The database went away in mid-request (crash, restart, dropped link), so a retry can work.
 
-    psycopg gives no SQLSTATE when the socket closes. Class 08 is a connection failure and 57P01 to
-    57P05 are the server ending the session. Other operational errors (a statement timeout, a full
-    disk, a deadlock) stay errors.
+    psycopg gives no SQLSTATE when the socket closes. Class 08 is a connection failure; 57P01 to
+    57P05, 25P03 and 25P04 are the server ending the session. Other database errors (a statement
+    timeout, a full disk, a deadlock) stay errors.
     """
     state = exc.sqlstate
-    return state is None or state.startswith(("08", "57P0"))
+    if state is None:
+        return isinstance(exc, psycopg.OperationalError)
+    return state.startswith(("08", "57P0")) or state in ("25P03", "25P04")
 
 
 def create_app(
@@ -578,7 +580,7 @@ def create_app(
                 (str(caller.workspace),),
             )
             yield conn
-        except psycopg.OperationalError as exc:
+        except psycopg.Error as exc:
             if not _connection_lost(exc):
                 raise
             capture(exc)  # the caller may retry; the owner still learns of it
@@ -586,7 +588,9 @@ def create_app(
                 status_code=503, detail={"error": "unavailable"}
             ) from exc
         finally:
-            if not conn.closed:
+            # Nothing is pending here after a commit, and a read already has its rows: a link that
+            # drops during the clean-up must not turn a done request into an error.
+            with suppress(psycopg.Error):
                 conn.rollback()
             conn.close()
 

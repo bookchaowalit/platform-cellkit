@@ -17,10 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
 
+from cellkit import app as cellkit_app
 from cellkit.db import LocalCluster, migrate, pg_bin_dir
 from cellkit.testing import FakePlatform, Harness, body
 
@@ -116,8 +118,14 @@ def test_a_crashed_database_is_a_503_and_the_api_recovers_by_itself(
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_a_session_lost_in_mid_request_is_a_503_not_a_500(
-    outage: Harness, platform: FakePlatform, owner: dict[str, str], method: str
+    outage: Harness,
+    platform: FakePlatform,
+    owner: dict[str, str],
+    method: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    reported: list[BaseException] = []
+    monkeypatch.setattr(cellkit_app, "capture", reported.append)
     resource = outage.cell.resources[0]
     path = f"/v1/{resource.plural}"
     client = quiet_client(outage, platform)
@@ -145,6 +153,7 @@ def test_a_session_lost_in_mid_request_is_a_503_not_a_500(
         response = request.result(timeout=10)
     assert response.status_code == 503
     assert response.json() == {"detail": {"error": "unavailable"}}
+    assert [type(e) for e in reported] == [psycopg.errors.AdminShutdown]
     again = send()
     assert again.status_code == (201 if method == "POST" else 200)
     assert outage.superuser(
@@ -219,3 +228,108 @@ def test_acknowledged_writes_survive_a_crash_and_retries_do_not_repeat_them(
         )
     )
     assert after == len(acknowledged) + len(unknown), "a retry made a second record"
+
+
+def with_connection(
+    outage: Harness, change: Callable[[psycopg.Connection], None]
+) -> Harness:
+    """The same cell, with ``change`` applied to every connection the API opens."""
+
+    class Changed(LocalCluster):
+        def connect(self, role, dbname=None, **kwargs):
+            conn = super().connect(role, dbname, **kwargs)
+            change(conn)
+            return conn
+
+    old = outage.cluster
+    return replace(outage, cluster=Changed(old.names, old.data_dir, old.socket_dir))
+
+
+def test_a_create_whose_answer_was_lost_after_the_commit_is_not_repeated(
+    outage: Harness, platform: FakePlatform, owner: dict[str, str]
+) -> None:
+    resource = outage.cell.resources[0]
+    path = f"/v1/{resource.plural}"
+    keyed = {**owner, "Idempotency-Key": uuid.uuid4().hex}
+    payload = body(resource, {})
+    rows = (
+        sql.SQL("SELECT id FROM {}")
+        .format(sql.Identifier(outage.cell.schema, resource.table))
+        .as_string()
+    )
+
+    def drop_after_commit(conn: psycopg.Connection) -> None:
+        commit = conn.commit
+
+        def committed_then_lost() -> None:
+            # A keyed create first commits the id it reserves, on a connection of its own.
+            wrote = conn.execute(rows).fetchone()
+            commit()
+            if wrote is None:
+                return
+            conn.close()
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+        conn.commit = committed_then_lost  # type: ignore[method-assign]
+
+    first = quiet_client(with_connection(outage, drop_after_commit), platform)
+    assert first.post(path, headers=keyed, json=payload).status_code == 503
+    committed = outage.superuser(rows)
+    assert len(committed) == 1, "the first request must have been committed"
+
+    retried = quiet_client(outage, platform).post(path, headers=keyed, json=payload)
+    assert retried.status_code == 201
+    assert retried.json()["id"] == committed[0][0]
+    assert outage.superuser(rows) == committed
+
+
+def test_a_link_lost_during_the_clean_up_does_not_change_the_answer(
+    outage: Harness, platform: FakePlatform, owner: dict[str, str]
+) -> None:
+    closed: list[bool] = []
+
+    def lose_rollback(conn: psycopg.Connection) -> None:
+        close = conn.close
+
+        def lost() -> None:
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+        def closing() -> None:
+            closed.append(True)
+            close()
+
+        conn.rollback = lost  # type: ignore[method-assign]
+        conn.close = closing  # type: ignore[method-assign]
+
+    client = quiet_client(with_connection(outage, lose_rollback), platform)
+    path = f"/v1/{outage.cell.resources[0].plural}"
+    assert client.get(path, headers=owner).status_code == 200
+    assert closed == [True], "the connection must still be closed"
+
+
+def test_a_session_ended_for_sitting_idle_is_a_503(
+    outage: Harness,
+    platform: FakePlatform,
+    owner: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The write holds its transaction open while it asks the platform; a slow platform can outlast the limit."""
+    begin = platform.begin
+
+    def slow_begin(*args, **kwargs):
+        time.sleep(0.6)
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(platform, "begin", slow_begin)
+
+    def short_limit(conn: psycopg.Connection) -> None:
+        conn.execute("SET idle_in_transaction_session_timeout = '100ms'")
+        conn.commit()
+
+    client = quiet_client(with_connection(outage, short_limit), platform)
+    resource = outage.cell.resources[0]
+    answer = client.post(
+        f"/v1/{resource.plural}", headers=owner, json=body(resource, {})
+    )
+    assert answer.status_code == 503
+    assert answer.json() == {"detail": {"error": "unavailable"}}
