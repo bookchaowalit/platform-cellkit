@@ -57,7 +57,6 @@ def crash(cluster: LocalCluster) -> None:
 def quiet_client(cell: Harness, platform: FakePlatform) -> TestClient:
     """Answers like the real server: an unhandled error is a 500, not an exception in the test."""
     client = cell.client(platform)
-    client.raise_server_exceptions = False
     client._transport.raise_server_exceptions = False  # type: ignore[attr-defined]
     return client
 
