@@ -688,7 +688,7 @@ def create_app(
                         status_code=503, detail={"error": "authorization_unavailable"}
                     ) from exc
                 if replayed and status == "succeeded":
-                    conn.rollback()
+                    # Nothing to keep: bound() rolls this attempt back.
                     if not plan.replay_safe:
                         raise HTTPException(
                             status_code=409, detail={"error": "replayed_record_gone"}

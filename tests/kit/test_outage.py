@@ -8,7 +8,9 @@ a checkpoint, as a killed machine would, so the next start replays the write-ahe
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -30,11 +32,10 @@ WRITERS = 6
 
 
 @pytest.fixture
-def outage(
-    harness: Harness, tmp_path_factory: pytest.TempPathFactory
-) -> Iterator[Harness]:
+def outage(harness: Harness) -> Iterator[Harness]:
     """The cell on its own cluster, so a crash here never touches the shared test database."""
-    root = tmp_path_factory.mktemp("o")
+    # Not under pytest's folder: a long --basetemp would make the socket path too long for the system.
+    root = Path(tempfile.mkdtemp(prefix="ck-out-"))
     cluster = replace(harness.cluster, data_dir=root / "data", socket_dir=root / "sock")
     cluster.init()
     cluster.start()
@@ -45,6 +46,7 @@ def outage(
         yield replace(harness, cell=cell, cluster=cluster)
     finally:
         cluster.stop()
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def crash(cluster: LocalCluster) -> None:
