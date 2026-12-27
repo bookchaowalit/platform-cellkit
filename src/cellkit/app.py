@@ -490,6 +490,17 @@ class Context:
     publish_soon: Callable[[BackgroundTasks, Principal], None]
 
 
+def _connection_lost(exc: psycopg.OperationalError) -> bool:
+    """The database went away in mid-request (crash, restart, dropped link), so a retry can work.
+
+    psycopg gives no SQLSTATE when the socket closes. Class 08 is a connection failure and 57P01 to
+    57P05 are the server ending the session. Other operational errors (a statement timeout, a full
+    disk, a deadlock) stay errors.
+    """
+    state = exc.sqlstate
+    return state is None or state.startswith(("08", "57P0"))
+
+
 def create_app(
     cell: Cell,
     connect: Callable[[], psycopg.Connection[Any]],
@@ -567,8 +578,16 @@ def create_app(
                 (str(caller.workspace),),
             )
             yield conn
+        except psycopg.OperationalError as exc:
+            if not _connection_lost(exc):
+                raise
+            capture(exc)  # the caller may retry; the owner still learns of it
+            raise HTTPException(
+                status_code=503, detail={"error": "unavailable"}
+            ) from exc
         finally:
-            conn.rollback()
+            if not conn.closed:
+                conn.rollback()
             conn.close()
 
     def allow(
