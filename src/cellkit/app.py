@@ -67,6 +67,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     create_model,
+    field_validator,
 )
 from pydantic import Field as PydanticField
 
@@ -160,6 +161,29 @@ class ExactRoute(APIRoute):
             return await handler(_ExactJsonRequest(request.scope, request.receive))
 
         return exact
+
+
+# --- text the database cannot hold ----------------------------------------------------------------
+
+# PostgreSQL text and jsonb hold neither NUL nor a lone surrogate (half of a \uD83D\uDE00 pair).
+UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def storable(value: Any) -> Any:
+    """``value`` unchanged, or ValueError when a text in it (also a key or value inside JSON) cannot
+    be stored. An ``extend`` route uses it as a pydantic validator on its own text fields."""
+    waiting = [value]  # a loop, not recursion: the JSON may be nested deeply
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, str):
+            if UNSTORABLE.search(item):
+                raise ValueError("text must not hold NUL or a lone surrogate")
+        elif isinstance(item, dict):
+            waiting.extend(item)
+            waiting.extend(item.values())
+        elif isinstance(item, list):
+            waiting.extend(item)
+    return value
 
 
 # --- models from the spec ------------------------------------------------------------------------
@@ -261,9 +285,18 @@ def models(r: Resource) -> tuple[type[BaseModel], type[BaseModel]]:
             create_fields[f.name] = (typ | None, PydanticField(default=None, **extra))
         update_fields[f.name] = (typ | None, PydanticField(default=None, **extra))
     name = "".join(part.title() for part in r.name.split("-"))
+    # A model validator leaves the field types, and so the OpenAPI schema, as they were.
+    texts = [f.name for f in r.fields if f.type in ("text", "json")]
+    checks: dict[str, Any] = (
+        {"storable": field_validator(*texts)(storable)} if texts else {}
+    )
     return (
-        create_model(f"{name}Create", __config__=config, **create_fields),
-        create_model(f"{name}Update", __config__=config, **update_fields),
+        create_model(
+            f"{name}Create", __config__=config, __validators__=checks, **create_fields
+        ),
+        create_model(
+            f"{name}Update", __config__=config, __validators__=checks, **update_fields
+        ),
     )
 
 
@@ -289,7 +322,7 @@ def coerce(f: Field | None, raw: str, name: str) -> Any:
             return datetime.fromisoformat(raw.replace("Z", "+00:00"))  # noqa: FURB162 - keeps Z-normalisation; removing it changes which inputs are accepted
         if f.type == "enum" and raw not in f.values:
             raise ValueError(raw)
-        return raw
+        return storable(raw)
     except (ValueError, InvalidOperation):
         raise HTTPException(
             status_code=422, detail={"error": "invalid_value", "fields": [name]}
@@ -383,12 +416,15 @@ def _ordered(value: Any) -> Any:
 
 
 def _json_safe(value: Any) -> Any:
+    if isinstance(value, str):
+        # A lone surrogate cannot be sent as UTF-8: show it as its escape.
+        return value.encode("utf-8", "backslashreplace").decode()
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, dict):
-        return {k: _json_safe(v) for k, v in value.items()}
+        return {_json_safe(k): _json_safe(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [_json_safe(v) for v in value]
     return value
@@ -528,7 +564,8 @@ def create_app(
         _request: HttpRequest, exc: RequestValidationError
     ) -> JSONResponse:
         # FastAPI's default 422 echoes each bad input; a NaN/Infinity input cannot be encoded as
-        # JSON, which turned the 422 into a 500. Same body, with such inputs as strings.
+        # JSON, nor a lone surrogate as UTF-8, which turned the 422 into a 500. Same body, with such
+        # inputs as strings.
         return JSONResponse(
             status_code=422,
             content={"detail": jsonable_encoder(_json_safe(exc.errors()))},
@@ -1221,6 +1258,11 @@ def create_app(
             if bad := range_errors(r, with_defaults(r, data)):
                 raise HTTPException(
                     status_code=422, detail={"error": "invalid_value", "fields": bad}
+                )
+            if idempotency_key and UNSTORABLE.search(idempotency_key):
+                raise HTTPException(
+                    status_code=422,
+                    detail={"error": "invalid_value", "fields": ["Idempotency-Key"]},
                 )
             # Authorize before reserving anything (a reservation is a committed row).
             allow(caller, f"{cell.name}.{r.name}:write", r.name, "new")

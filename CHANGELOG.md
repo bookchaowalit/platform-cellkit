@@ -3,6 +3,10 @@
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
 ## Unreleased
+- app (spec `008-unstorable-text`): text that PostgreSQL cannot hold, a NUL character (`\u0000`) or a lone surrogate (`\ud800`), answers 422 instead of 500. It is refused in text fields, in keys and values of JSON fields, nested ones too, in text and currency filters (list and `/stats`) and in `Idempotency-Key`. A 422 for any other field no longer turns into a 500 when the refused input holds a lone surrogate. Whole emoji pairs are stored as before. Nothing was ever stored wrongly; generated SQL, routes and the OpenAPI schema are unchanged.
+- app: `cellkit.app.storable` is the same check for the text fields of an `extend` route, which the kit does not see.
+- contract: `test_text_the_database_cannot_hold_is_refused` runs in every cell that imports `cellkit.contract`. A cell that has its own test of that name as a strict xfail (finance-transactions-api, finance-accounts-api) removes the marker, or that test, when it moves to this version.
+- Red: tests/kit/test_unstorable_text.py.
 - app (SPEC-007): a database session lost in mid-request (crash, restart, dropped link, idle-transaction limit) answers `503 {"error": "unavailable"}`, as a failed connect already did, instead of a bare 500. It is still sent to Sentry. Other database errors are unchanged.
 - Red: tests/kit/test_outage.py (crash, lost session, writes during a crash).
 - app (FIX-LIST 2026-12-10, write-only callers could read records): `POST` and `PATCH` return the whole record only when the caller also has `<cell>.<resource>:read` on it; a caller with `:write` alone gets `{id, version}`. Before, an empty `PATCH` returned every stored value of any record in the workspace to a write-only grant (diary entries, health measurements, finance rows). A refused or unavailable read check after a committed write answers `{id, version}`, never an error. Each write makes one more `/v1/authz/decide` call.
