@@ -46,6 +46,7 @@ __all__ = [
     "test_publisher_delivers_the_outbox",
     "test_ranges_keep_start_before_end",
     "test_spec_refuses_bad_ranges",
+    "test_text_the_database_cannot_hold_is_refused",
     "test_validation",
     "test_version_conflict",
     "test_workspace_isolation",
@@ -806,6 +807,53 @@ def test_numbers_fit_their_columns(client, owner, harness, resource, record_prop
             )
             response = client.post(f"/v1/{r.plural}", content=sent, headers=headers)
             assert response.status_code == 422, (f.name, raw, response.text)
+
+
+def test_text_the_database_cannot_hold_is_refused(
+    client, owner, harness, resource, record_property
+):
+    """NUL or a lone surrogate in a text, a JSON field, a filter or the Idempotency-Key is a 422, not a 500."""
+    cell, r = harness.cell, resource
+    texts = [f for f in r.fields if f.type in ("text", "json")]
+    filters = [n for n in r.filters if r.field(n).type in ("text", "currency")]
+    refs = {
+        f.target: make(client, owner, cell, cell.resource(f.target))["id"]
+        for f in r.refs
+        if f.required
+    }
+    path = f"/v1/{r.plural}"
+    valid = body(r, refs, 900)
+    record = f"{path}/{make(client, owner, cell, r, 901)['id']}"
+    for bad in ("a\x00b", "a\ud800b"):
+        for f in texts:
+            values: list[Any] = [bad]
+            if f.type == "json":
+                inside = [{"k": [bad]}, {bad: 1}]
+                values = [[v] for v in inside] if f.json_kind == "array" else inside
+            for value in values:
+                # As text: httpx cannot encode a lone surrogate itself.
+                created = client.post(
+                    path,
+                    content=json.dumps({**valid, f.name: value}),
+                    headers={**owner, "content-type": "application/json"},
+                )
+                assert created.status_code == 422, (f.name, value, created.text)
+                patched = client.patch(
+                    record,
+                    content=json.dumps({f.name: value}),
+                    headers={**owner, "content-type": "application/json"},
+                )
+                assert patched.status_code == 422, (f.name, value, patched.text)
+    for name in filters:
+        for listing in (path, f"{path}/stats"):
+            found = client.get(
+                listing, params={"group_by": name, name: "a\x00b"}, headers=owner
+            )
+            assert found.status_code == 422, (name, listing, found.text)
+    keyed = client.post(
+        path, json=valid, headers={**owner, "Idempotency-Key": "abcdefgh\x00"}
+    )
+    assert keyed.status_code == 422, keyed.text
 
 
 # Exact decimal values per type: (accepted input, stored and returned text, refused inputs).
