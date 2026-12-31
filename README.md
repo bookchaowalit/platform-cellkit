@@ -42,7 +42,7 @@ from cellkit.contract import *
 | `extend: module:function` | adds custom FastAPI routes |
 | `mcp_extend: module:function` | adds custom MCP tools (`cellkit.mcp.Extension`) |
 | `extra_roles: [relay]` | login roles beyond api and publisher |
-| `database_readiness: true` | exposes `GET /readyz` for deployment checks and monitors |
+| `database_readiness: true` | exposes `GET /readyz` for deployment checks and the weekly check; it wakes a sleeping database, so uptime monitors stay on `/health` |
 | field `pattern: ^...$` | anchored regex, enforced by the API and a CHECK constraint |
 | field `references: <cell>.<resource>` | cross-cell reference (SPEC-006, needs `[kafka]`) |
 | resource `catalog: {in-domain: {field, map, default}}` | platform-empire SPEC-002: on create and when `field` changes, an outbox set event (`<cell>.<resource>.linked`, `mode: replace`, `targets: [empire:platform:domain:<slug>]`, `set_version` = the row's version); `serves-value` works the same with value slugs. Needs `graph:` |
