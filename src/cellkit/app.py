@@ -1518,7 +1518,13 @@ def create_app(
     ):
         checks = [
             sql.SQL("SELECT 1 FROM (SELECT {} FROM {} LIMIT 0) AS resource").format(
-                sql.SQL(", ").join(map(sql.Identifier, resource.select.split(", "))),
+                sql.SQL(", ").join(
+                    map(
+                        sql.Identifier,
+                        # Not in every select list, but every create and every row policy needs it.
+                        dict.fromkeys(["workspace_id", *resource.select.split(", ")]),
+                    )
+                ),
                 sql.Identifier(schema, resource.table),
             )
             for resource in cell.resources

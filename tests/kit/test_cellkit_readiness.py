@@ -87,6 +87,28 @@ def test_readyz_rejects_an_outdated_schema(
     assert response.json() == {"status": "not_ready"}
 
 
+def test_readyz_rejects_a_table_without_the_workspace_column(
+    enabled_harness: Harness, platform: FakePlatform
+) -> None:
+    cell = enabled_harness.cell
+    table = sql.Identifier(cell.schema, cell.resources[0].table)
+    rename = sql.SQL("ALTER TABLE {} RENAME COLUMN {} TO {}")
+    here, away = sql.Identifier("workspace_id"), sql.Identifier("workspace_moved")
+
+    with enabled_harness.client(platform) as client:
+        assert client.get("/readyz").status_code == 200
+        with enabled_harness.cluster.connect("postgres") as conn:
+            conn.execute(rename.format(table, here, away))
+        try:
+            response = client.get("/readyz")
+        finally:
+            with enabled_harness.cluster.connect("postgres") as conn:
+                conn.execute(rename.format(table, away, here))
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "not_ready"}
+
+
 def test_missing_database_configuration_returns_unavailable(
     enabled_harness: Harness, platform: FakePlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
