@@ -2,6 +2,12 @@
 
 Each release is a tag `vX.Y.Z` with the wheel attached. Services pin it in `pyproject.toml`.
 
+## 2.0.3 (2026-12-31)
+- app (SPEC-005): `database_readiness: true` in `cell.yaml` exposes `GET /readyz`: 200 `{"status":"ready"}` when the API database role can query the columns of every resource (`workspace_id` too), 503 `{"status":"not_ready"}` when it cannot. It reads no rows, calls no other service and says nothing else. Without the key nothing changes.
+- This is 2.0.2 plus that route only (branch `release/2.0.3`). The write-only receipts and the lost-session 503 on `main` wait for 2.1.0, because callers must be checked first.
+- The probe wakes a sleeping database. Keep uptime monitors on `/health`.
+- Red: tests/kit/test_cellkit_readiness.py, tests/kit/test_cellkit_server.py.
+
 ## 2.0.2 (2026-11-29)
 - app (Codex review of 2.0.0): the delete etag writes an instant as whole microseconds since the epoch instead of `astimezone(UTC)`, which raised `OverflowError` (a 500 from `delete-preflight`) for a stored time such as `9999-12-31 23:59-05`. Etags change once, so a form left open across the deploy is asked again (409 on 1.x rounds).
 - Red: tests/kit/test_cellkit_delete_version.py (edge-of-calendar instants).
